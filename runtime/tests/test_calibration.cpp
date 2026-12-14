@@ -40,7 +40,8 @@ constexpr uint64_t kMs = 1000000;
 
 // Runs a gaze session at 60 ticks per second with gaze samples at 30 Hz. The wearer looks at the shown dot.
 CalibrationSession run_gaze(const Wearer &left, const Wearer &right, CalibrationSession::Options o,
-                            std::function<bool(uint64_t)> menu = nullptr, bool samples = true) {
+                            std::function<bool(uint64_t)> menu = nullptr, bool samples = true,
+                            std::vector<Tone> *tones = nullptr, std::vector<std::string> *events = nullptr) {
     CalibrationSession s;
     uint64_t now = 1000 * kMs;
     s.start(CalibrationSession::Kind::Gaze, o, now);
@@ -58,6 +59,12 @@ CalibrationSession run_gaze(const Wearer &left, const Wearer &right, Calibration
             i++;
         }
         s.tick(now, open);
+        if (tones)
+            if (const Tone t = s.take_tone(); t != Tone::None)
+                tones->push_back(t);
+        if (events)
+            if (auto e = s.take_event(); !e.empty())
+                events->push_back(e);
     }
     return s;
 }
@@ -482,4 +489,27 @@ TEST_CASE("calibration session: instructions come before the run, and the run sh
         s.tick(now + 16 * kMs, false);
         CHECK(s.take_tone() == Tone::None);   // One tone per action.
     }
+}
+
+TEST_CASE("calibration session: a gaze run beeps only at start and end, and logs why a countdown restarts") {
+    Wearer left{gain_error(), 0.3}, right{gain_error(), 0.3};
+    CalibrationSession::Options o;
+    std::vector<Tone> tones;
+    std::vector<std::string> events;
+    // The menu is open at first, closes, opens again 2 s into the countdown, then stays closed.
+    const uint64_t t0 = 1000 * kMs;
+    auto menu = [&](uint64_t now) { return now < t0 + 500 * kMs || (now > t0 + 2500 * kMs && now < t0 + 3000 * kMs); };
+    auto s = run_gaze(left, right, o, menu, true, &tones, &events);
+    REQUIRE(s.phase() == CalibrationSession::Phase::Done);
+    // One tone when the dots start and one at the end; none per dot, because the moving dot is the cue.
+    REQUIRE(tones.size() == 2);
+    CHECK(tones[0] == Tone::Step);
+    CHECK(tones[1] == Tone::Done);
+    int resets = 0;
+    for (const auto &e : events)
+        resets += e.rfind("countdown reset", 0) == 0;
+    CHECK(resets == 1);
+    REQUIRE_FALSE(events.empty());
+    CHECK(events.front() == "waiting for the Steam menu to close");
+    CHECK(events.back() == "running");
 }

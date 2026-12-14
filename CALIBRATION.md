@@ -66,7 +66,11 @@ Saved as `pipelines.eye.eyelid_calibration`:
 | Calibrate page | `runtime/src/ui/dashboard_view.*`, `runtime/src/ui/dashboard.*` |
 | Tests | `runtime/tests/test_calibration.cpp`, `runtime/tests/test_dashboard.cpp` |
 
-The overlay is two image-file overlays (`SetOverlayFromFile`): a panel that is redrawn only when its text changes,
-and a dot that moves and scales by its transform. They are created once and hidden between runs. A second Vulkan
+The overlay uses image-file overlays (`SetOverlayFromFile`). Each distinct screen (for example "starts in 5") gets
+its own overlay and its own new file name, loaded once and then only shown or hidden, because SteamVR caches these
+images by path: rewriting one file showed stale, flickering text. When the screen changes, the new overlay goes on
+top and the old one stays under it for 0.6 s, so there is no blank frame. The dot is one more overlay that moves and
+scales by its transform. Overlays are kept and hidden between runs. Every phase change is logged with its reason
+(for example `countdown reset after 2.0 s: Steam menu or Babble tab opened`). A second Vulkan
 uploader in the process made vrclient crash in the Babble tab's `SetOverlayTexture`, and `SetOverlayRaw` crashed
 vrcompositor in our earlier dot tests, so neither is used.

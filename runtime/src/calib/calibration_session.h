@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace babble::calib {
@@ -86,6 +87,8 @@ public:
     std::optional<DisplayFrame> frame() const;
     // A short line for the Calibrate page: the progress, the result or the error.
     const std::string &status() const { return status_; }
+    // Why the phase last changed ("countdown reset: Steam menu opened"), for the log; empty if nothing new.
+    std::string take_event() { return std::exchange(event_, {}); }
     // Returns the tone to play once, or Tone::None.
     Tone take_tone() {
         Tone t = tone_;
@@ -113,6 +116,7 @@ private:
     Options o_;
     uint64_t phase_t_ = 0, step_t_ = 0, last_now_ = 0;
     std::string status_;
+    std::string event_;
     Tone tone_ = Tone::None;
     std::optional<nlohmann::json> result_;
     DisplayFrame frame_;

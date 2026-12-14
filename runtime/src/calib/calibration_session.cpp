@@ -37,6 +37,7 @@ void CalibrationSession::start(Kind kind, Options options, uint64_t now_ns) {
     phase_ = Phase::WaitMenu;
     phase_t_ = step_t_ = last_now_ = now_ns;
     status_ = "Close the Steam menu to start.";
+    event_ = "waiting for the Steam menu to close";
 }
 
 void CalibrationSession::cancel(uint64_t now_ns) {
@@ -44,6 +45,7 @@ void CalibrationSession::cancel(uint64_t now_ns) {
         return;
     phase_ = Phase::Cancelled;
     phase_t_ = now_ns;
+    event_ = "cancelled";
     status_ = "Calibration cancelled. Nothing changed.";
 }
 
@@ -52,6 +54,7 @@ void CalibrationSession::fail(const std::string &why) {
     phase_t_ = last_now_;
     status_ = why + " Nothing changed.";
     tone_ = Tone::Error;
+    event_ = "failed: " + why;
 }
 
 void CalibrationSession::add_gaze(const GazeSample &s) {
@@ -75,6 +78,7 @@ void CalibrationSession::tick(uint64_t now, bool menu_open) {
             phase_ = Phase::Countdown;
             phase_t_ = now;
             status_ = "Starting...";
+            event_ = "countdown started (Steam menu closed)";
         } else if (since(phase_t_, now) > o_.timeout_menu_s) {
             fail("The Steam menu stayed open.");
         }
@@ -84,6 +88,7 @@ void CalibrationSession::tick(uint64_t now, bool menu_open) {
             phase_ = Phase::WaitMenu;
             phase_t_ = now;
             status_ = "Close the Steam menu to start.";
+            event_ = fmt("countdown reset after %.1f s: Steam menu or Babble tab opened", since(phase_t_, now) );
         } else if (since(phase_t_, now) >= o_.countdown_s) {
             begin_running(now);
         }
@@ -91,6 +96,7 @@ void CalibrationSession::tick(uint64_t now, bool menu_open) {
     case Phase::Running:
         if (menu_open) {   // Opening the Steam menu is the way to stop in the headset.
             cancel(now);
+            event_ = "cancelled while running: Steam menu or Babble tab opened";
             break;
         }
         if (kind_ == Kind::Gaze)
@@ -105,6 +111,7 @@ void CalibrationSession::tick(uint64_t now, bool menu_open) {
 
 void CalibrationSession::begin_running(uint64_t now) {
     phase_ = Phase::Running;
+    event_ = "running";
     phase_t_ = step_t_ = now;
     dot_ = 0;
     try_ = 0;
@@ -153,9 +160,7 @@ void CalibrationSession::tick_gaze(uint64_t now) {
     try_ = 0;
     step_t_ = now;
     if (++dot_ >= o_.dots.size())
-        finish_gaze();
-    else
-        tone_ = Tone::Step;
+        finish_gaze();   // No tone per dot: the moving dot is the cue.
 }
 
 void CalibrationSession::finish_gaze() {
