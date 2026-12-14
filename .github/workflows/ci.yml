@@ -17,6 +17,10 @@ on:
         required: false
         default: ''
 
+# contents: write lets the release-profile job publish the "fork-dev" test build (see the last step).
+permissions:
+  contents: write
+
 concurrency:
   group: ci-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
@@ -60,3 +64,22 @@ jobs:
           name: babble-frame-runtime-linuxarm64-${{ matrix.profile }}
           path: babble-frame-runtime.linuxarm64.${{ matrix.profile }}.tar.xz
           retention-days: 14
+
+      # The newest build of this fork's own branches as a prerelease asset, so that the headset can download it
+      # without a GitHub login. The tag is not a version, so the runtime never offers it as an update.
+      - name: Publish the fork-dev test build
+        if: >-
+          matrix.profile == 'release' && inputs.ref == '' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f=babble-frame-runtime.linuxarm64.release.tar.xz
+          sha256sum "$f" > "$f.sha256"
+          sha="$(git rev-parse --short HEAD)"
+          notes="Test build of ${GITHUB_HEAD_REF:-$GITHUB_REF_NAME} at $sha. Not a release; install with fork_install.sh."
+          gh release view fork-dev >/dev/null 2>&1 ||
+            gh release create fork-dev --prerelease --title "Fork test build" --notes "$notes" --target "$GITHUB_SHA"
+          gh release upload fork-dev "$f" "$f.sha256" --clobber
+          gh release edit fork-dev --notes "$notes"
