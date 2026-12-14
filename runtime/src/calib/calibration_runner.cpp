@@ -8,7 +8,16 @@
 #include "ui/font.h"
 
 #include <openvr.h>
+
+// A private copy of stb_image_write, as camera_stream_sink.cpp has, because that one is static too.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
+#pragma GCC diagnostic pop
 
 #include <cmath>
 #include <cstdio>
