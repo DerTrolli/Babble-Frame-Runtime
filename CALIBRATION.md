@@ -1,0 +1,67 @@
+# Eye calibration (fork feature)
+
+This fork adds an optional **Calibration** page to the Babble tab: SteamVR dashboard → Babble → Eye Tracking →
+Calibration. Nothing changes until you run a calibration, and each one has an on/off switch and a Reset.
+
+## Gaze
+
+Babble's gaze comes from the headset's own eye tracker, which SteamVR calibrates by itself. On some faces it is a
+few degrees off, and often more up and down than sideways. Upstream only has one yaw/pitch/roll offset for both
+eyes, so it cannot fix a gain error or an eye that is worse than the other.
+
+1. Press **Start**, then close the Steam menu.
+2. Keep your head still and look at the centre of each of the 13 dots. Each dot takes about 2 seconds.
+3. The runtime fits a correction for each eye and saves it. It only uses an offset or a full affine map
+   (offset, gain and tilt) if that predicts dots it was not fitted on better than the raw gaze (leave-one-out),
+   and it drops dots you did not look at.
+
+Opening the Steam menu cancels a run. SteamVR re-learns its eye model after a restart, so redo the gaze
+calibration if the gaze feels off after restarting SteamVR.
+
+Saved as `pipelines.gaze.calibration` in `~/.config/babble-frame-runtime/settings.json`:
+
+```json
+{"enabled": true, "created": "...", "left": {"a": [1.03, 0, 0.02, 0.87], "b": [0.8, -1.5], "model": "affine",
+ "raw_median_deg": 2.3, "expected_median_deg": 1.2, "dots": 13, "dropped": 0}, "right": {...}}
+```
+
+The correction is applied in the gaze pipeline in degrees, after the upstream offsets and before the scaling.
+`yaw' = a0*yaw + a1*pitch + b0`, `pitch' = a2*yaw + a3*pitch + b1`, with right and up positive. Values with a gain
+outside 0.5 to 2, a tilt above 0.5 or an offset above 15° are refused.
+
+## Eyelids
+
+Upstream learns each eye's relaxed level during the first seconds of every session and learns the closed level
+from blinks. That restarts each time you put the headset on, and it can learn a too-high closed level, so a closed
+eye can read 20 to 25% open.
+
+1. Press **Start**, then close the Steam menu.
+2. Look at the dot and relax, then open your eyes wide, then close them at the tone and open them at the second
+   tone. Tones need `pw-play`, `paplay` or `aplay`, which SteamOS has.
+3. The relaxed, wide and closed levels of each eye are saved and used from the start of every session. The relaxed
+   level still follows slow drift, but the closed level and the wide ceiling stay as measured. If the eye model has
+   a Widen head, your widest look also sets the Widen gain of each eye, so full Widen is reachable.
+
+The levels belong to one openness source (Babble or Native), and are not used with the other.
+
+Saved as `pipelines.eye.eyelid_calibration`:
+
+```json
+{"enabled": true, "source": "model", "left": {"neutral": 0.8, "wide": 1.04, "closed": 0.18, "widen_head": 0.6},
+ "right": {...}}
+```
+
+## Code
+
+| Part | File |
+|---|---|
+| Fit, model choice, robust dot reading | `runtime/src/calib/gaze_fit.*` |
+| The guided steps as a testable state machine | `runtime/src/calib/calibration_session.*` |
+| Head-locked overlay, samples, tones | `runtime/src/calib/calibration_runner.*` |
+| Per-eye correction in the gaze pipeline | `runtime/src/model/steamvr_gaze.*` |
+| Seeded eyelid levels | `runtime/src/model/postprocess/eye_post.*`, `runtime/src/model/babble_eye.*` |
+| Calibrate page | `runtime/src/ui/dashboard_view.*`, `runtime/src/ui/dashboard.*` |
+| Tests | `runtime/tests/test_calibration.cpp`, `runtime/tests/test_dashboard.cpp` |
+
+The overlay uses Vulkan textures like the Babble tab. It never uses `SetOverlayRaw`, which crashed vrcompositor on
+the Frame in our earlier dot tests.
