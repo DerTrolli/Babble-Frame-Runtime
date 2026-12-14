@@ -101,6 +101,11 @@ public:
     // The dt_s value is the time in seconds since the previous update, and 0 or less for the first update.
     Out update(double x, double dt_s);
     void set_timing(size_t skip, size_t warmup, size_t every, size_t peak_window, size_t trough_window = 5);
+    // Starts from a guided calibration instead of learning: the raw neutral, wide and closed levels of this eye. The
+    // baseline still follows slow drift, but the closed level and, if wide is set, the ceiling keep their calibrated
+    // ratios to it. Returns false and changes nothing if the levels are not usable (closed must be below neutral).
+    bool seed(double neutral, std::optional<double> wide, double closed);
+    bool seeded() const { return hold_closed_; }
     bool ready() const { return ready_; }
     double baseline() const { return b_; }
     double ceiling() const { return c_; }   // The ceiling is a ratio to the baseline.
@@ -114,6 +119,7 @@ private:
     double b_ = 1.0, acc_ = 0, c_ = 1.0, f_ = 0;
     bool closing_ = false;
     double close_min_ = 0;
+    bool hold_closed_ = false, hold_ceiling_ = false;   // True after seed().
     std::deque<double> seed_, chunk_, recent_, lows_, troughs_;
     std::optional<OneEuro> filter_;
 };

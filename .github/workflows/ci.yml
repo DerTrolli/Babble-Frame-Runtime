@@ -1,15 +1,28 @@
 name: CI
 
-# This workflow makes sure that the runtime, the driver shim and the unit tests compile in the dev and release profiles.
+# This workflow builds the runtime, the driver shim and the unit tests in the dev and release profiles, and runs the
+# unit tests.
 
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # The upstream sync workflow calls this to test its merge branch, because pushes made with GITHUB_TOKEN do not
+  # start workflows.
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: false
+        default: ''
+
+# contents: write lets the release-profile job publish the "fork-dev" test build (see the last step).
+permissions:
+  contents: write
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -25,17 +38,48 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.ref || github.ref }}
           # Get only the direct submodules because tools/build_executorch.sh gets the nested dependencies.
           submodules: true
+          lfs: true
 
       - name: Build
         uses: ./.github/actions/build-runtime
         with:
           profile: ${{ matrix.profile }}
 
-      - name: Upload binaries
+      - name: Run the unit tests
+        run: build/runtime/babble_tests
+
+      # The same layout as a release tarball, so that tools/install.sh and tools/fork_install.sh can install it.
+      - name: Package driver folder
+        run: |
+          cp tools/install.sh tools/uninstall.sh tools/fork_install.sh build/
+          tar -C build -cJf babble-frame-runtime.linuxarm64.${{ matrix.profile }}.tar.xz \
+            babble install.sh uninstall.sh fork_install.sh
+
+      - name: Upload driver tarball
         uses: actions/upload-artifact@v4
         with:
-          name: babble-frame-runtime-bin-linuxarm64-${{ matrix.profile }}
-          path: build/babble/bin/linuxarm64
-          retention-days: 7
+          name: babble-frame-runtime-linuxarm64-${{ matrix.profile }}
+          path: babble-frame-runtime.linuxarm64.${{ matrix.profile }}.tar.xz
+          retention-days: 14
+
+      # The newest build of this fork's own branches as a prerelease asset, so that the headset can download it
+      # without a GitHub login. The tag is not a version, so the runtime never offers it as an update.
+      - name: Publish the fork-dev test build
+        if: >-
+          matrix.profile == 'release' && inputs.ref == '' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f=babble-frame-runtime.linuxarm64.release.tar.xz
+          sha256sum "$f" > "$f.sha256"
+          sha="$(git rev-parse --short HEAD)"
+          notes="Test build of ${GITHUB_HEAD_REF:-$GITHUB_REF_NAME} at $sha. Not a release; install with fork_install.sh."
+          gh release view fork-dev >/dev/null 2>&1 ||
+            gh release create fork-dev --prerelease --title "Fork test build" --notes "$notes" --target "$GITHUB_SHA"
+          gh release upload fork-dev "$f" "$f.sha256" --clobber
+          gh release edit fork-dev --notes "$notes"

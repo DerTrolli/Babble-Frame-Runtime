@@ -90,6 +90,20 @@ std::string choice_value(const Choice &ch) {
 
 bool eye_page(ChoicePage p) { return p == ChoicePage::Eye || p == ChoicePage::EyeSources || p == ChoicePage::EyeModifiers; }
 
+// Returns the summary of the calibrations for the link row of the Eye page, such as "Gaze on · Eyelids not calibrated".
+std::string calibration_summary(const CalibrationStatus &cs) {
+    std::string out;
+    const auto one = [&](const CalibrationRow &r, const char *name) {
+        if (!r.available)
+            return;
+        out += (out.empty() ? "" : "  \u00b7  ") + std::string(name) +
+               (r.running ? " calibrating" : !r.saved ? " not calibrated" : r.enabled ? " on" : " off");
+    };
+    one(cs.gaze, "Gaze");
+    one(cs.lids, "Eyelids");
+    return out;
+}
+
 // Returns "Label value  ·  Label value" for the choices of one page.
 std::string page_summary(const std::vector<Choice> &choices, ChoicePage page) {
     std::string out;
@@ -223,6 +237,8 @@ void DashboardView::render(Canvas &c, const Status &status, const std::vector<Ch
         render_choice_page(c, "Data Sources", choices, ChoicePage::EyeSources, status);
     } else if (page_ == Page::EyeModifiers) {
         render_choice_page(c, "Modifiers", choices, ChoicePage::EyeModifiers, status);
+    } else if (page_ == Page::EyeCalibrate) {
+        render_calibrate_page(c, status);
     } else if (page_ == Page::Mouth) {
         render_mouth_page(c, choices, status);
     } else if (page_ == Page::Outputs) {
@@ -573,17 +589,85 @@ void DashboardView::render_eye_page(Canvas &c, const std::vector<Choice> &choice
     render_back(c, "Eye Tracking");
     const std::string sources = page_summary(choices, ChoicePage::EyeSources);
     const std::string modifiers = page_summary(choices, ChoicePage::EyeModifiers);
+    const bool calib = s.calibration.gaze.available || s.calibration.lids.available;
     const size_t rows = size_t(std::count_if(choices.begin(), choices.end(),
                                              [](const Choice &ch) { return ch.page == ChoicePage::Eye; })) +
-                        !sources.empty() + !modifiers.empty();
+                        !sources.empty() + !modifiers.empty() + calib;
     const RowLayout l = row_layout(c, rows, 130);
     float y = render_choice_rows(c, l.top, l.row_h, choices, ChoicePage::Eye, s);
     if (!sources.empty()) {
         render_link_row(c, y, l.row_h, Icon::Eye, "Data Sources", sources, Hit::OpenEyeSources);
         y += l.row_h;
     }
-    if (!modifiers.empty())
+    if (!modifiers.empty()) {
         render_link_row(c, y, l.row_h, Icon::Eye, "Modifiers", modifiers, Hit::OpenEyeModifiers);
+        y += l.row_h;
+    }
+    if (calib)
+        render_link_row(c, y, l.row_h, Icon::Eye, "Calibration", calibration_summary(s.calibration),
+                        Hit::OpenEyeCalibrate);
+}
+
+// Draws the Calibrate page: a row for gaze and one for eyelids, each with its buttons.
+void DashboardView::render_calibrate_page(Canvas &c, const Status &s) {
+    const float W = float(c.width());
+    render_back(c, "Calibration");
+    const CalibrationRow *rows[2] = {&s.calibration.gaze, &s.calibration.lids};
+    const bool any_running = (rows[0]->available && rows[0]->running) || (rows[1]->available && rows[1]->running);
+    const RowLayout l = row_layout(c, size_t(rows[0]->available) + size_t(rows[1]->available), 130);
+    const float d = (124 - l.row_h) / 2;
+    const uint64_t now = mono_ns();
+    float y = l.top;
+    for (int i = 0; i < 2; i++) {
+        const CalibrationRow &row = *rows[i];
+        if (!row.available)
+            continue;
+        const bool gaze = i == 0;
+        const float tx = render_block(c, y, Icon::Eye, l.row_h);
+        float left = W - kMargin - 16;
+        auto add = [&](Hit::Kind kind, CalibrationAction action, const Rect &r) {
+            Hit h{kind, r};
+            h.action = action;
+            hits_.push_back(h);
+        };
+        if (row.running) {
+            const Rect b = render_button(c, left, y + 28 - d, "Cancel", false, true);
+            add(Hit::CalibCancel, CalibrationAction::Cancel, b);
+            left = b.x;
+        } else {
+            if (row.saved) {
+                const CalibrationAction reset = gaze ? CalibrationAction::ResetGaze : CalibrationAction::ResetLids;
+                const bool armed = calibration_reset_armed(now) && reset_armed_for_ == reset;
+                const Rect b = render_button(c, left, y + 28 - d, armed ? "Confirm" : "Reset", false, true);
+                if (armed) {
+                    c.fill_rect(b, kRed, 4);
+                    medium_.draw(c, b.x + 24, b.y + (b.h + medium_.cap_height(24)) / 2, "Confirm", 24, kText);
+                }
+                add(Hit::CalibReset, reset, b);
+                left = b.x - 16;
+                const Rect sw{left - 92, y + 36 - d, 92, 52};
+                const Rect sw_hit{sw.x - 12, y + 4, left - (sw.x - 12), l.row_h - 12};
+                render_switch(c, sw, row.enabled, hovered(sw_hit));
+                add(Hit::CalibSwitch,
+                    gaze ? (row.enabled ? CalibrationAction::GazeOff : CalibrationAction::GazeOn)
+                         : (row.enabled ? CalibrationAction::LidsOff : CalibrationAction::LidsOn),
+                    sw_hit);
+                left = sw_hit.x - 16;
+            }
+            if (!any_running) {
+                const Rect b = render_button(c, left, y + 28 - d, row.saved ? "Redo" : "Start", true);
+                add(Hit::CalibStart, gaze ? CalibrationAction::StartGaze : CalibrationAction::StartLids, b);
+                left = b.x;
+            }
+        }
+        const std::string hint =
+            !row.detail.empty() ? row.detail
+            : gaze ? "Look at 13 dots to correct where each eye points. Redo it after SteamVR restarts."
+                   : "Relax, open wide and close, so blinks and wide eyes read fully.";
+        medium_.draw(c, tx, y + 48 - d, gaze ? "Gaze" : "Eyelids", 26, kText);
+        regular_.draw(c, tx, y + 83 - d, fit(regular_, hint, 21, left - tx - 24), 21, kMuted);
+        y += l.row_h;
+    }
 }
 
 void DashboardView::render_choice_page(Canvas &c, const char *title, const std::vector<Choice> &choices,
@@ -1231,12 +1315,14 @@ DashboardView::ClickResult DashboardView::click(Point p) {
         switch (h.kind) {
         case Hit::Cog:
             restart_armed_until_ns_ = 0;
+            reset_armed_until_ns_ = 0;
             page_ = page_ == Page::Home ? Page::Settings : Page::Home;
             out.redraw = true;
             break;
         case Hit::Back:
             restart_armed_until_ns_ = 0;
-            page_ = page_ == Page::EyeSources || page_ == Page::EyeModifiers ? Page::Eye
+            reset_armed_until_ns_ = 0;
+            page_ = page_ == Page::EyeSources || page_ == Page::EyeModifiers || page_ == Page::EyeCalibrate ? Page::Eye
                     : page_ == Page::CameraResolution ? Page::CameraOptions
                     : page_ == Page::CameraOptions  ? Page::Cameras
                     : page_ == Page::Cameras        ? Page::Mouth
@@ -1320,6 +1406,31 @@ DashboardView::ClickResult DashboardView::click(Point p) {
             page_ = h.kind == Hit::OpenEyeSources ? Page::EyeSources : Page::EyeModifiers;
             out.redraw = true;
             break;
+        case Hit::OpenEyeCalibrate:
+            reset_armed_until_ns_ = 0;
+            page_ = Page::EyeCalibrate;
+            out.redraw = true;
+            break;
+        case Hit::CalibStart:
+        case Hit::CalibCancel:
+        case Hit::CalibSwitch:
+            reset_armed_until_ns_ = 0;
+            out.calibration = h.action;
+            out.redraw = true;
+            break;
+        case Hit::CalibReset: {
+            // A reset needs two clicks on the same button in less than 3 s.
+            const uint64_t now = mono_ns();
+            if (calibration_reset_armed(now) && reset_armed_for_ == h.action) {
+                out.calibration = h.action;
+                reset_armed_until_ns_ = 0;
+            } else {
+                reset_armed_for_ = h.action;
+                reset_armed_until_ns_ = now + 3'000'000'000ull;
+            }
+            out.redraw = true;
+            break;
+        }
         case Hit::Refresh:
             out.refresh_cameras = true;
             out.redraw = true;

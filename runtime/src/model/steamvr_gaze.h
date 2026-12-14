@@ -1,5 +1,6 @@
 #pragma once
 
+#include "calib/gaze_fit.h"
 #include "core/metrics.h"
 #include "core/threading.h"
 #include "model/pipeline.h"
@@ -7,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -29,6 +31,22 @@ std::optional<std::array<double, 3>> convert(double x, double y, double z, doubl
 // Convert the head-space gaze direction of one eye to the yaw and pitch of that eye.
 std::optional<std::array<double, 2>> from_direction(double x, double y, double z, double max_deg, bool flip_y,
                                                     const Offsets &off, Scaling scaling = Scaling::Angle);
+
+// The steps of convert() and from_direction() before the scaling, in degrees (right and up positive). The calibration
+// works on these angles: convert_deg gives the left yaw, the right yaw and the pitch.
+std::optional<std::array<double, 3>> convert_deg(double x, double y, double z, double ipd, bool flip_y,
+                                                 const Offsets &off);
+std::optional<std::array<double, 2>> direction_deg(double x, double y, double z, bool flip_y, const Offsets &off);
+// Limit an angle in degrees to +-max_deg and scale it for the module.
+double scale_deg(double deg, double max_deg, Scaling scaling);
+
+// The optional per-eye correction from the Calibrate page: the value of the "calibration" option.
+struct Calibration {
+    bool enabled = false;
+    calib::Correction left, right;
+    // Parses the setting value. Returns nullopt for a malformed value; a missing eye is the identity.
+    static std::optional<Calibration> from_json(const nlohmann::json &j);
+};
 
 // The optional One Euro smoothing of the four gaze values, with one preset for each level above 0 (off).
 class Smoother {
@@ -80,12 +98,21 @@ private:
     bool tick_combined(uint64_t now);
     void publish(double lx, double ly, double rx, double ry, uint64_t now, bool centre = false);
     void centre(uint64_t now) { publish(0, 0, 0, 0, now, true); }
+    // Publishes the per-eye angles in degrees before the calibration for the Calibrate page, applies the
+    // calibration and the scaling, and publishes the result.
+    void publish_deg(calib::Angles left, calib::Angles right, uint64_t now);
 
     int dominant_eye_ = -1;   // The "Track Dominant Eye Only" eye of the last independent sample, or -1.
     std::optional<double> ipd_override_;
     uint64_t setup_connection_ = 0;
     uint64_t action_set_ = 0, action_ = 0;
     std::array<SignalId, 4> ids_{};   // The order is LeftEyeX, LeftEyeY, RightEyeX, RightEyeY.
+    // The internal signals of the angles before the calibration, in degrees, in the same order.
+    std::array<SignalId, 4> raw_ids_{};
+
+    std::mutex calibration_mutex_;   // This mutex guards calibration_.
+    gaze::Calibration calibration_;
+    nlohmann::json calibration_json_;   // The last accepted setting value, for "calibration/enabled".
 
     RateStat samples_;
     Counter invalid_, reconnects_, fallback_;
