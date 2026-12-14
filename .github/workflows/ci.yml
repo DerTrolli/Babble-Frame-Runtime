@@ -47,9 +47,16 @@ jobs:
       - name: Run the unit tests
         run: build/runtime/babble_tests
 
-      - name: Upload binaries
+      # The same layout as a release tarball, so that tools/install.sh and tools/fork_install.sh can install it.
+      - name: Package driver folder
+        run: |
+          cp tools/install.sh tools/uninstall.sh tools/fork_install.sh build/
+          tar -C build -cJf babble-frame-runtime.linuxarm64.${{ matrix.profile }}.tar.xz \
+            babble install.sh uninstall.sh fork_install.sh
+
+      - name: Upload driver tarball
         uses: actions/upload-artifact@v4
         with:
-          name: babble-frame-runtime-bin-linuxarm64-${{ matrix.profile }}
-          path: build/babble/bin/linuxarm64
-          retention-days: 7
+          name: babble-frame-runtime-linuxarm64-${{ matrix.profile }}
+          path: babble-frame-runtime.linuxarm64.${{ matrix.profile }}.tar.xz
+          retention-days: 14
