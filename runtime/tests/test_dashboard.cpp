@@ -710,3 +710,149 @@ TEST_CASE("a choice sends whole numbers as integers, so integer-only settings ac
     text.value = 1;
     CHECK(choice_setting(text) == "combined");
 }
+
+namespace {
+
+using CA = CalibrationAction;
+
+Status calib_status(CalibrationRow gaze, CalibrationRow lids) {
+    Status s{true, Worn::Yes, on(Health::Working, 120), on(Health::Working, 90)};
+    s.calibration.gaze = gaze;
+    s.calibration.lids = lids;
+    return s;
+}
+
+CalibrationRow row(bool saved, bool enabled, bool running = false, std::string detail = "") {
+    CalibrationRow r;
+    r.available = true;
+    r.saved = saved;
+    r.enabled = enabled;
+    r.running = running;
+    r.detail = std::move(detail);
+    return r;
+}
+
+// Finds the action of a click at some x along a row, and returns None if no point gives it. Clicks change nothing
+// on the page, except that a Reset arms.
+bool click_finds(DashboardView &view, Canvas &c, const Status &s, float y, CA want) {
+    for (float x = 300; x < DashboardView::kWidth - 56; x += 6) {
+        view.render(c, s, rates(), std::nullopt);
+        if (view.click({x, y}).calibration == want)
+            return true;
+    }
+    return false;
+}
+
+// The first row of the Calibrate page has its controls at this height, and the second row is 124 px lower.
+constexpr float kRow0 = 160 + 62, kRow1 = 160 + 124 + 62;
+
+}
+
+TEST_CASE("the eye page links to the Calibrate page only when a calibration is available") {
+    DashboardView view;
+    REQUIRE(view.load_fonts(kFonts));
+    Canvas c(DashboardView::kWidth, DashboardView::kHeight);
+    view.set_page(DashboardView::Page::Eye);
+
+    Status none = calib_status({}, {});
+    view.render(c, none, rates(), std::nullopt);
+    CHECK_FALSE(view.click({600, 284 + 62}).redraw);   // There is no row under the eye rate.
+    CHECK(view.page() == DashboardView::Page::Eye);
+
+    Status s = calib_status(row(true, true), {});
+    view.render(c, s, rates(), std::nullopt);
+    CHECK(view.click({600, 284 + 62}).redraw);
+    CHECK(view.page() == DashboardView::Page::EyeCalibrate);
+    view.render(c, s, rates(), std::nullopt);
+    view.click({60, 70});   // Back goes to the Eye page.
+    CHECK(view.page() == DashboardView::Page::Eye);
+
+    s = calib_status({}, row(false, false));
+    view.render(c, s, rates(), std::nullopt);
+    view.click({600, 284 + 62});
+    CHECK(view.page() == DashboardView::Page::EyeCalibrate);
+}
+
+TEST_CASE("the Calibrate page starts, cancels and switches the calibrations") {
+    DashboardView view;
+    REQUIRE(view.load_fonts(kFonts));
+    Canvas c(DashboardView::kWidth, DashboardView::kHeight);
+    view.set_page(DashboardView::Page::EyeCalibrate);
+
+    // Nothing is saved: only Start, and the rows are in order of gaze and eyelids.
+    Status s = calib_status(row(false, false), row(false, false));
+    CHECK(click_finds(view, c, s, kRow0, CA::StartGaze));
+    CHECK(click_finds(view, c, s, kRow1, CA::StartLids));
+    CHECK_FALSE(click_finds(view, c, s, kRow0, CA::GazeOn));
+
+    // A saved calibration has Redo, a switch and Reset.
+    s = calib_status(row(true, true), row(true, false));
+    CHECK(click_finds(view, c, s, kRow0, CA::StartGaze));
+    CHECK(click_finds(view, c, s, kRow0, CA::GazeOff));
+    CHECK(click_finds(view, c, s, kRow1, CA::LidsOn));
+    CHECK(click_finds(view, c, s, kRow1, CA::StartLids));
+
+    // A row that is not available is skipped, so the other row moves up.
+    s = calib_status({}, row(false, false));
+    CHECK(click_finds(view, c, s, kRow0, CA::StartLids));
+
+    // While gaze runs, it has only Cancel, and eyelids has no Start.
+    s = calib_status(row(true, true, true, "Dot 3 of 13"), row(false, false));
+    CHECK(click_finds(view, c, s, kRow0, CA::Cancel));
+    CHECK_FALSE(click_finds(view, c, s, kRow0, CA::StartGaze));
+    CHECK_FALSE(click_finds(view, c, s, kRow0, CA::GazeOff));
+    CHECK_FALSE(click_finds(view, c, s, kRow1, CA::StartLids));
+    s = calib_status(row(true, true), row(true, true, true));
+    CHECK(click_finds(view, c, s, kRow1, CA::Cancel));
+    CHECK_FALSE(click_finds(view, c, s, kRow0, CA::StartGaze));
+    CHECK(click_finds(view, c, s, kRow0, CA::GazeOff));   // Only the Start buttons hide.
+}
+
+TEST_CASE("a Reset on the Calibrate page needs a second click") {
+    DashboardView view;
+    REQUIRE(view.load_fonts(kFonts));
+    Canvas c(DashboardView::kWidth, DashboardView::kHeight);
+    view.set_page(DashboardView::Page::EyeCalibrate);
+    Status s = calib_status(row(true, true), row(true, true));
+    const Point gaze_reset{DashboardView::kWidth - 56.f - 16 - 40, kRow0};
+    const Point lids_reset{DashboardView::kWidth - 56.f - 16 - 40, kRow1};
+
+    view.render(c, s, rates(), std::nullopt);
+    auto r = view.click(gaze_reset);
+    CHECK(r.calibration == CA::None);
+    CHECK(r.redraw);
+    CHECK(view.calibration_reset_armed(babble::mono_ns()));
+    view.render(c, s, rates(), std::nullopt);
+    CHECK(view.click(gaze_reset).calibration == CA::ResetGaze);
+    CHECK_FALSE(view.calibration_reset_armed(babble::mono_ns()));
+
+    // A click on the other Reset does not confirm the first one.
+    view.render(c, s, rates(), std::nullopt);
+    view.click(gaze_reset);
+    view.render(c, s, rates(), std::nullopt);
+    CHECK(view.click(lids_reset).calibration == CA::None);
+    view.render(c, s, rates(), std::nullopt);
+    CHECK(view.click(lids_reset).calibration == CA::ResetLids);
+
+    // Leaving the page disarms it.
+    view.render(c, s, rates(), std::nullopt);
+    view.click(gaze_reset);
+    view.click({60, 70});
+    CHECK_FALSE(view.calibration_reset_armed(babble::mono_ns()));
+}
+
+TEST_CASE("a very long calibration detail is shortened and does not draw outside the row") {
+    DashboardView view;
+    REQUIRE(view.load_fonts(kFonts));
+    Canvas c(DashboardView::kWidth, DashboardView::kHeight);
+    view.set_page(DashboardView::Page::EyeCalibrate);
+    for (bool running : {false, true}) {
+        Status s = calib_status(row(true, true, running, std::string(2000, 'x')), row(false, false, false, std::string(2000, 'y')));
+        view.render(c, s, rates(), std::nullopt);
+        int stray = 0;
+        for (int y = 160; y < 420; y++)
+            for (int x = DashboardView::kWidth - 56 + 2; x < DashboardView::kWidth; x++)
+                stray += c.data()[(size_t(y) * DashboardView::kWidth + x) * 4] > 0x40;
+        CHECK(stray == 0);
+    }
+}

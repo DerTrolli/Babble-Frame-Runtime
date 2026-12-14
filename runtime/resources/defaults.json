@@ -174,7 +174,8 @@
       "babble_swap": false,
       "combine_widen": true,
       "combine_dilation": true,
-      "combine_squint": true
+      "combine_squint": true,
+      "eyelid_calibration": {"enabled": false}
     },
     "gaze": {
       "type": "steamvr_gaze",
@@ -190,6 +191,7 @@
       "yaw_offset": 0,
       "pitch_offset": 0,
       "roll_offset": 0,
+      "calibration": {"enabled": false},
       "stale_s": 0.5,
       "smoothing": 0,
       "smoothing_presets": [

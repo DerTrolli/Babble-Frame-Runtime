@@ -67,6 +67,8 @@ public:
     DashboardView::ClickResult::CaptureAction take_capture_request() {
         return DashboardView::ClickResult::CaptureAction(capture_request_.exchange(0));
     }
+    // Returns the button that the user clicked on the Calibrate page, or None.
+    CalibrationAction take_calibration_request() { return CalibrationAction(calibration_request_.exchange(0)); }
     // Returns true if the user opened the Diagnostics page, so that the runtime can check for an app update.
     bool take_capture_check_request() { return capture_check_request_.exchange(false); }
     // Returns true if the user clicked the update pill.
@@ -104,6 +106,7 @@ private:
     std::atomic<int> verbose_request_{-1};
     std::atomic<bool> diagnostics_request_{false};
     std::atomic<int> capture_request_{0};
+    std::atomic<int> calibration_request_{0};
     std::atomic<bool> capture_check_request_{false};
     std::atomic<bool> update_request_{false};
     bool drawn_restart_armed_ = false;

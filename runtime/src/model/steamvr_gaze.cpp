@@ -44,6 +44,53 @@ double scale(double a, double max_deg, Scaling scaling) {
     return scaling == Scaling::Tangent ? std::tan(a) : a / max_rad;
 }
 
+constexpr double kDeg = 180 / M_PI;
+
+}
+
+double scale_deg(double deg, double max_deg, Scaling scaling) { return scale(deg / kDeg, max_deg, scaling); }
+
+std::optional<std::array<double, 3>> convert_deg(double x, double y, double z, double ipd, bool flip_y,
+                                                 const Offsets &off) {
+    if (std::sqrt(x * x + y * y + z * z) < 0.01)
+        return std::nullopt;
+    z = std::fabs(z);
+    if (flip_y)
+        y = -y;
+    rotate(x, y, z, off);
+    const double half_ipd = ipd / 2;
+    return std::array<double, 3>{std::atan2(x + half_ipd, z) * kDeg, std::atan2(x - half_ipd, z) * kDeg,
+                                 std::atan2(y, z) * kDeg};
+}
+
+std::optional<std::array<double, 2>> direction_deg(double x, double y, double z, bool flip_y, const Offsets &off) {
+    if (std::sqrt(x * x + y * y + z * z) < 1e-6)
+        return std::nullopt;
+    z = std::fabs(z);
+    if (flip_y)
+        y = -y;
+    rotate(x, y, z, off);
+    return std::array<double, 2>{std::atan2(x, z) * kDeg, std::atan2(y, z) * kDeg};
+}
+
+std::optional<Calibration> Calibration::from_json(const nlohmann::json &j) {
+    Calibration c;
+    if (j.is_null())
+        return c;   // No calibration.
+    if (!j.is_object())
+        return std::nullopt;
+    if (j.contains("enabled") && !j["enabled"].is_boolean())
+        return std::nullopt;
+    c.enabled = j.value("enabled", false);
+    for (const char *eye : {"left", "right"}) {
+        if (!j.contains(eye) || j[eye].is_null())
+            continue;
+        auto corr = calib::Correction::from_json(j[eye]);
+        if (!corr)
+            return std::nullopt;
+        (std::string(eye) == "left" ? c.left : c.right) = *corr;
+    }
+    return c;
 }
 
 std::optional<std::array<double, 3>> convert(double x, double y, double z, double ipd, double max_deg, bool flip_y,
@@ -150,9 +197,26 @@ bool SteamVrGaze::init() {
     }
     smoothing_ = level;
 
+    {
+        const nlohmann::json cal = cfg_.value("calibration", nlohmann::json());
+        auto c = gaze::Calibration::from_json(cal);
+        if (!c) {   // A broken calibration must not stop the gaze, so it is ignored.
+            LOG.warn("pipeline %s: ignoring a malformed gaze calibration", name_.c_str());
+        } else {
+            calibration_ = *c;
+            calibration_json_ = cal;
+            if (c->enabled)
+                LOG.info("pipeline %s: per-eye gaze calibration on", name_.c_str());
+        }
+    }
+
     const char *names[4] = {"LeftEyeX", "LeftEyeY", "RightEyeX", "RightEyeY"};
-    for (int i = 0; i < 4; i++)
+    const char *raw_names[4] = {"_LeftEyeYawRawDeg", "_LeftEyePitchRawDeg", "_RightEyeYawRawDeg",
+                                "_RightEyePitchRawDeg"};
+    for (int i = 0; i < 4; i++) {
         ids_[i] = deps_.state.add_signal(names[i]);
+        raw_ids_[i] = deps_.state.add_signal(raw_names[i]);
+    }
     const std::string p = "pipe." + name_ + ".";
     deps_.stats.add(p + "samples_per_s", &samples_);
     deps_.stats.add(p + "invalid", &invalid_);
@@ -174,6 +238,27 @@ bool SteamVrGaze::set_option(const std::string &key, const nlohmann::json &value
             return false;
         if (int(level) != smoothing_.exchange(int(level)))
             LOG.info("pipeline %s: gaze smoothing %d", name_.c_str(), int(level));
+        return true;
+    }
+    if (key == "calibration" || key == "calibration/enabled") {
+        std::lock_guard<std::mutex> lock(calibration_mutex_);
+        nlohmann::json next = calibration_json_;
+        if (key == "calibration") {
+            next = value;
+        } else {
+            if (!value.is_boolean())
+                return false;
+            if (!next.is_object())
+                next = nlohmann::json::object();
+            next["enabled"] = value;
+        }
+        auto c = gaze::Calibration::from_json(next);
+        if (!c)
+            return false;
+        if (c->enabled != calibration_.enabled || key == "calibration")
+            LOG.info("pipeline %s: per-eye gaze calibration %s", name_.c_str(), c->enabled ? "on" : "off");
+        calibration_ = *c;
+        calibration_json_ = std::move(next);
         return true;
     }
     if (key != "gaze_source")
@@ -219,6 +304,23 @@ void SteamVrGaze::publish(double lx, double ly, double rx, double ry, uint64_t n
     deps_.state.update(u);
 }
 
+void SteamVrGaze::publish_deg(calib::Angles left, calib::Angles right, uint64_t now) {
+    const std::pair<SignalId, Signal> raw[4] = {{raw_ids_[0], {float(left.yaw), 1.0f, now}},
+                                                {raw_ids_[1], {float(left.pitch), 1.0f, now}},
+                                                {raw_ids_[2], {float(right.yaw), 1.0f, now}},
+                                                {raw_ids_[3], {float(right.pitch), 1.0f, now}}};
+    deps_.state.update(raw);
+    {
+        std::lock_guard<std::mutex> lock(calibration_mutex_);
+        if (calibration_.enabled) {
+            left = calibration_.left.apply(left);
+            right = calibration_.right.apply(right);
+        }
+    }
+    publish(gaze::scale_deg(left.yaw, max_deg_, scaling_), gaze::scale_deg(left.pitch, max_deg_, scaling_),
+            gaze::scale_deg(right.yaw, max_deg_, scaling_), gaze::scale_deg(right.pitch, max_deg_, scaling_), now);
+}
+
 // Get the direction of each eye from the eye-service shared memory. While "Track Dominant Eye Only" is on, the gaze
 // before fusion still has both eyes, so both eyes get the fused gaze of the tracked eye, as SteamVR apps do.
 bool SteamVrGaze::tick_independent(uint64_t now) {
@@ -236,11 +338,11 @@ bool SteamVrGaze::tick_independent(uint64_t now) {
     const bool one_eye = dominant_eye_ >= 0;
     const auto &l = one_eye ? s->gaze[dominant_eye_] : s->pre_fusion_gaze[eye_server::kLeftEye];
     const auto &r = one_eye ? s->gaze[dominant_eye_] : s->pre_fusion_gaze[eye_server::kRightEye];
-    auto gl = gaze::from_direction(l[0], l[1], l[2], max_deg_, flip_y_, off_, scaling_);
-    auto gr = gaze::from_direction(r[0], r[1], r[2], max_deg_, flip_y_, off_, scaling_);
+    auto gl = gaze::direction_deg(l[0], l[1], l[2], flip_y_, off_);
+    auto gr = gaze::direction_deg(r[0], r[1], r[2], flip_y_, off_);
     if (!gl || !gr)
         return false;
-    publish((*gl)[0], (*gl)[1], (*gr)[0], (*gr)[1], now);
+    publish_deg({(*gl)[0], (*gl)[1]}, {(*gr)[0], (*gr)[1]}, now);
     samples_.tick();
     return true;
 }
@@ -285,11 +387,11 @@ bool SteamVrGaze::tick_combined(uint64_t now) {
     double p[3];
     for (int c = 0; c < 3; c++)
         p[c] = m[0][c] * t[0] + m[1][c] * t[1] + m[2][c] * t[2];
-    auto g = gaze::convert(p[0], p[1], p[2], ipd, max_deg_, flip_y_, off_, scaling_);
+    auto g = gaze::convert_deg(p[0], p[1], p[2], ipd, flip_y_, off_);
     if (!g)
         return false;
     const auto &[lx, rx, y] = *g;
-    publish(lx, y, rx, y, now);
+    publish_deg({lx, y}, {rx, y}, now);
     samples_.tick();
     return true;
 }

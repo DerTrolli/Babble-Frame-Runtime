@@ -1,15 +1,24 @@
 name: CI
 
-# This workflow makes sure that the runtime, the driver shim and the unit tests compile in the dev and release profiles.
+# This workflow builds the runtime, the driver shim and the unit tests in the dev and release profiles, and runs the
+# unit tests.
 
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # The upstream sync workflow calls this to test its merge branch, because pushes made with GITHUB_TOKEN do not
+  # start workflows.
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: false
+        default: ''
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -25,13 +34,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.ref || github.ref }}
           # Get only the direct submodules because tools/build_executorch.sh gets the nested dependencies.
           submodules: true
+          lfs: true
 
       - name: Build
         uses: ./.github/actions/build-runtime
         with:
           profile: ${{ matrix.profile }}
+
+      - name: Run the unit tests
+        run: build/runtime/babble_tests
 
       - name: Upload binaries
         uses: actions/upload-artifact@v4
