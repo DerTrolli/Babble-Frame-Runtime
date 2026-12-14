@@ -1,5 +1,6 @@
 #pragma once
 
+#include "calib/eyelid_calibration.h"
 #include "model/eye_kit.h"
 #include "model/pipeline.h"
 #include "model/postprocess/eye_post.h"
@@ -7,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -70,6 +72,16 @@ private:
     std::array<SignalId, 2> squint_ids_{};               // LeftEyeSquint and RightEyeSquint, if the kit has the head.
     SignalId left_raw_id_ = 0, right_raw_id_ = 0;        // These debug signals are not sent.
     std::array<SignalId, 6> cal_ids_{};   // These debug signals show the neutral, wide and closed values of each eye.
+    std::array<SignalId, 2> widen_raw_ids_{};   // The Widen head output before the gain, for the Calibrate page.
+
+    // The guided eyelid calibration from the Calibrate page ("eyelid_calibration"). set_option() stores it and the
+    // pipeline thread applies it at the next session start.
+    std::mutex lid_cal_mutex_;
+    calib::EyelidCalibration lid_cal_;
+    nlohmann::json lid_cal_json_;
+    // The Widen gain of each view, from the calibration, or widen_gain_. Only the pipeline thread uses it.
+    std::array<double, 2> widen_gain_eye_{0.8, 0.8};
+    bool set_lid_calibration(const nlohmann::json &value);   // Returns false for a malformed value.
 };
 
 }

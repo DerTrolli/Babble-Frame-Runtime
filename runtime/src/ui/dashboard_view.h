@@ -154,6 +154,25 @@ struct UpdateNotice {
     bool operator==(const UpdateNotice &) const = default;
 };
 
+// One row of the Calibrate page (gaze or eyelids).
+struct CalibrationRow {
+    bool available = false;   // False hides the row, for example without the gaze pipeline.
+    bool running = false;     // This calibration runs now.
+    bool saved = false;       // A calibration of this kind is saved.
+    bool enabled = false;     // The saved calibration is applied.
+    std::string detail{};     // The progress, the last result or the last error, or "" for the fixed hint.
+    bool operator==(const CalibrationRow &) const = default;
+};
+
+// The data for the Calibrate page.
+struct CalibrationStatus {
+    CalibrationRow gaze{}, lids{};
+    bool operator==(const CalibrationStatus &) const = default;
+};
+
+// The buttons of the Calibrate page.
+enum class CalibrationAction { None, StartGaze, StartLids, Cancel, GazeOn, GazeOff, LidsOn, LidsOff, ResetGaze, ResetLids };
+
 struct Status {
     bool steamvr = false;
     Worn worn = Worn::Unknown;
@@ -177,6 +196,7 @@ struct Status {
     // The data for the Outputs page, where pc_address "" means automatic.
     std::vector<OutputModule> outputs{};
     std::string pc_address{}, output_error{};
+    CalibrationStatus calibration{};
 };
 
 // A user setting that shows as a row of choices or as a switch, where id is its JSON pointer in the config.
@@ -206,8 +226,8 @@ class DashboardView {
 public:
     static constexpr int kWidth = 1200, kHeight = 750, kThumb = 128;
     enum class Page {
-        Home, Settings, Cameras, Diagnostics, Outputs, Eye, EyeSources, EyeModifiers, Mouth, CameraOptions,
-        CameraResolution
+        Home, Settings, Cameras, Diagnostics, Outputs, Eye, EyeSources, EyeModifiers, EyeCalibrate, Mouth,
+        CameraOptions, CameraResolution
     };
 
     bool load_fonts(const std::filesystem::path &dir);   // Loads NotoSans-Regular.ttf and NotoSans-Medium.ttf.
@@ -236,6 +256,7 @@ public:
         // A choice on the Outputs page as a setting id and the new value as JSON text.
         std::optional<std::pair<std::string, std::string>> output_setting;
         std::optional<std::string> edit_text;   // The id of the text setting to type in with the keyboard.
+        CalibrationAction calibration = CalibrationAction::None;   // The button that the user clicked on the Calibrate page.
     };
     // Finds the element at p in the last render.
     ClickResult click(Point p);
@@ -246,6 +267,8 @@ public:
     bool restart_armed(uint64_t now_ns) const { return now_ns < restart_armed_until_ns_; }
     // Returns true while the update pill waits for a second click to restart SteamVR.
     bool update_armed(uint64_t now_ns) const { return now_ns < update_armed_until_ns_; }
+    // Returns true while a Reset button of the Calibrate page waits for a second click.
+    bool calibration_reset_armed(uint64_t now_ns) const { return now_ns < reset_armed_until_ns_; }
 
     Page page() const { return page_; }
     void set_page(Page p) { page_ = p; }
@@ -259,13 +282,14 @@ private:
             Cog, Back, Option, Toggle, Visualizer, Restart, MouthSource, OpenCameras, Camera, Refresh,
             OpenDiagnostics, Verbose, WriteDiagnostics, CapturePrimary, CaptureRemove, Update, OpenOutputs,
             OutputSetting, EditText, OpenEye, OpenMouth, OpenCameraOptions, OpenResolution, OpenEyeSources,
-            OpenEyeModifiers
+            OpenEyeModifiers, OpenEyeCalibrate, CalibStart, CalibCancel, CalibSwitch, CalibReset
         } kind;
         Rect rect;
         size_t choice = 0;   // The choice index for Option, or the feed index for Toggle.
         double value = 0;    // The value for Option, or 1 to turn on for Toggle.
         std::string text{};  // The value for MouthSource, the camera id for Camera, or the setting id.
         std::string json{};  // The new value as JSON text for OutputSetting.
+        CalibrationAction action = CalibrationAction::None;   // The action of a Calib hit, where Reset needs a confirm.
     };
     void render_home(Canvas &c, const Status &s);
     void render_settings(Canvas &c, const std::vector<Choice> &choices, const Status &s);
@@ -273,6 +297,7 @@ private:
     // Draws a page that has only the choices of one ChoicePage.
     void render_choice_page(Canvas &c, const char *title, const std::vector<Choice> &choices, ChoicePage page,
                             const Status &s);
+    void render_calibrate_page(Canvas &c, const Status &s);
     void render_mouth_page(Canvas &c, const std::vector<Choice> &choices, const Status &s);
     void render_cameras(Canvas &c, const std::vector<Choice> &choices, const Status &s);
     void render_camera_options(Canvas &c, const Status &s);
@@ -315,6 +340,8 @@ private:
     Page page_ = Page::Home;
     std::string options_camera_;   // The id of the camera on the camera options pages.
     uint64_t restart_armed_until_ns_ = 0;   // The end of the confirmation time for the restart button.
+    uint64_t reset_armed_until_ns_ = 0;     // The end of the confirmation time for a calibration Reset button.
+    CalibrationAction reset_armed_for_ = CalibrationAction::None;   // The Reset action that waits for the confirm.
     uint64_t update_armed_until_ns_ = 0;    // The end of the confirmation time for the update pill.
     Font regular_, medium_;
     std::optional<Image> logo_small_, logo_thumb_;

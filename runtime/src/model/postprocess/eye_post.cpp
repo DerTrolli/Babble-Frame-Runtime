@@ -86,6 +86,28 @@ void OpennessCalibrator::set_timing(size_t skip, size_t warmup, size_t every, si
         lows_.pop_front();
 }
 
+bool OpennessCalibrator::seed(double neutral, std::optional<double> wide, double closed) {
+    if (!std::isfinite(neutral) || !std::isfinite(closed) || neutral <= 0 || closed < 0 || closed >= neutral ||
+        (wide && (!std::isfinite(*wide) || *wide <= neutral)))
+        return false;
+    b_ = std::max(p_.floor, neutral);
+    acc_ = p_.acc0;
+    f_ = std::clamp(closed / b_, 0.0, 0.9);
+    hold_closed_ = true;
+    hold_ceiling_ = wide.has_value();
+    c_ = std::min(hold_ceiling_ ? std::max(1.02, *wide / b_) : 1.0 + p_.widen_seed, cap());
+    ready_ = true;
+    seed_.clear();
+    chunk_.clear();
+    recent_.clear();
+    lows_.clear();
+    troughs_.clear();
+    closing_ = false;
+    if (filter_)
+        filter_->reset();
+    return true;
+}
+
 OpennessCalibrator::Out OpennessCalibrator::update(double x, double dt_s) {
     n_++;
     double value;
@@ -132,7 +154,7 @@ OpennessCalibrator::Out OpennessCalibrator::update(double x, double dt_s) {
         recent_.push_back(out.openness);
         if (recent_.size() > p_.peak_window)
             recent_.pop_front();
-        if (recent_.size() == p_.peak_window)
+        if (recent_.size() == p_.peak_window && !hold_ceiling_)
             c_ = std::max(c_, median(std::vector<double>(recent_.begin(), recent_.end())));
         c_ = std::min(c_, cap());   // Apply the cap again because the baseline drifts.
         out.widen = std::clamp((out.openness - 1.0) / (c_ - 1.0), 0.0, 1.0);
@@ -142,7 +164,7 @@ OpennessCalibrator::Out OpennessCalibrator::update(double x, double dt_s) {
         lows_.push_back(out.openness);
         while (lows_.size() > window)
             lows_.pop_front();
-        if (p_.closed_seed > 0) {
+        if (p_.closed_seed > 0 && !hold_closed_) {
             if (!closing_ && out.openness < p_.closed_enter) {
                 closing_ = true;
                 close_min_ = p_.closed_enter;
