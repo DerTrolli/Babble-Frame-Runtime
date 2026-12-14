@@ -66,5 +66,7 @@ Saved as `pipelines.eye.eyelid_calibration`:
 | Calibrate page | `runtime/src/ui/dashboard_view.*`, `runtime/src/ui/dashboard.*` |
 | Tests | `runtime/tests/test_calibration.cpp`, `runtime/tests/test_dashboard.cpp` |
 
-The overlay uses Vulkan textures like the Babble tab. It never uses `SetOverlayRaw`, which crashed vrcompositor on
-the Frame in our earlier dot tests.
+The overlay is two image-file overlays (`SetOverlayFromFile`): a panel that is redrawn only when its text changes,
+and a dot that moves and scales by its transform. They are created once and hidden between runs. A second Vulkan
+uploader in the process made vrclient crash in the Babble tab's `SetOverlayTexture`, and `SetOverlayRaw` crashed
+vrcompositor in our earlier dot tests, so neither is used.

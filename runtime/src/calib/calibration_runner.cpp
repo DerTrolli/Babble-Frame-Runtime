@@ -6,9 +6,9 @@
 #include "platform/steamvr_client.h"
 #include "ui/canvas.h"
 #include "ui/font.h"
-#include "ui/vk_uploader.h"
 
 #include <openvr.h>
+#include <stb_image_write.h>
 
 #include <cmath>
 #include <cstdio>
@@ -27,7 +27,7 @@ namespace {
 constexpr int kW = kOverlayW, kH = kOverlayH;
 constexpr double kHalfFovDeg = kOverlayHalfFovDeg;
 constexpr double kDotDeg = 1.1;                // The radius of a full-size dot.
-constexpr const char *kKey = "babble.calibration";
+constexpr const char *kKey = "babble.calibration", *kDotKey = "babble.calibration.dot";
 
 // Writes a short sine tone as a 16-bit mono WAV file.
 bool write_tone(const std::filesystem::path &path, std::initializer_list<std::pair<double, double>> notes) {
@@ -85,10 +85,19 @@ struct CalibrationRunner::Impl {
 
     ui::Font regular, medium;
     ui::Canvas canvas{kW, kH};
-    ui::VkUploader gpu;
-    bool gpu_failed = false;
-    uint64_t overlay = 0, overlay_connection = 0;
-    std::optional<DisplayFrame> drawn;
+    // Two overlays with images from files, as the gaze dot tests found safe on the Frame: a panel with the
+    // background and the text, redrawn only when the text changes, and a small dot that moves and scales by its
+    // transform. A second Vulkan uploader in the process made vrclient crash in the Babble tab's SetOverlayTexture,
+    // and SetOverlayRaw crashed vrcompositor, so neither is used here.
+    uint64_t overlay = 0, dot_overlay = 0, overlay_connection = 0;
+    bool visible = false;
+    std::optional<std::pair<std::string, std::string>> drawn_text;
+    std::optional<Angles> drawn_dot;
+    float drawn_scale = -1;
+    int panel_file = 0;
+    bool dot_file_ready = false;
+    uint64_t menu_checked = 0;
+    bool menu_cached = true;
     uint64_t end_until = 0;               // Show the end screen until this time.
     DisplayFrame end_frame;
 
@@ -100,9 +109,11 @@ struct CalibrationRunner::Impl {
 
     void read_samples(CalibrationSession &s);
     bool menu_open();
+    bool create();
     bool show(const DisplayFrame &f);
     void hide();
-    void draw(const DisplayFrame &f);
+    void destroy();
+    std::filesystem::path file(const char *name) const { return options.sounds_dir.parent_path() / "calibration" / name; }
     void play(Tone t);
 };
 
@@ -138,7 +149,7 @@ void CalibrationRunner::stop() {
         thread_.join();
 }
 
-void CalibrationRunner::release_gpu() { impl_->gpu.release(); }
+void CalibrationRunner::release_gpu() {}   // The overlays use image files, so there are no GPU objects.
 
 void CalibrationRunner::request(CalibrationSession::Kind kind, CalibrationSession::Options options) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -201,8 +212,24 @@ void CalibrationRunner::Impl::read_samples(CalibrationSession &s) {
 }
 
 bool CalibrationRunner::Impl::menu_open() {
+    // Ask SteamVR at most 10 times per second.
+    const uint64_t now = mono_ns();
+    if (now - menu_checked < 100000000ull)
+        return menu_cached;
+    menu_checked = now;
     bool open = true;
-    vr->with_vr([&] { open = vr::VROverlay()->IsDashboardVisible(); });
+    const bool ours = overlay && overlay_connection == vr->connection();
+    if (!vr->with_vr([&] {
+            auto *ov = vr::VROverlay();
+            open = ov->IsDashboardVisible();
+            // Nothing here needs the overlay events, but read them so that their queues do not fill up.
+            vr::VREvent_t e;
+            for (uint64_t h : {overlay, dot_overlay})
+                for (int i = 0; ours && h && i < 32 && ov->PollNextOverlayEvent(h, &e, sizeof(e)); i++) {
+                }
+        }))
+        open = true;
+    menu_cached = open;
     return open;
 }
 
@@ -250,78 +277,147 @@ void render_frame(ui::Canvas &canvas, const ui::Font &regular, const ui::Font &m
     }
 }
 
-void CalibrationRunner::Impl::draw(const DisplayFrame &f) { render_frame(canvas, regular, medium, f, distance_m); }
-
-bool CalibrationRunner::Impl::show(const DisplayFrame &f) {
-    if (overlay && overlay_connection != vr->connection())
-        overlay = 0;   // SteamVR restarted, so the old handle is gone.
-    if (!overlay) {
-        bool ok = false;
-        vr->with_vr([&] {
-            auto *ov = vr::VROverlay();
-            vr::VROverlayHandle_t h = 0;
-            auto err = ov->CreateOverlay(kKey, "Babble Calibration", &h);
-            if (err == vr::VROverlayError_KeyInUse && ov->FindOverlay(kKey, &h) == vr::VROverlayError_None) {
-                ov->DestroyOverlay(h);
-                err = ov->CreateOverlay(kKey, "Babble Calibration", &h);
-            }
-            if (err != vr::VROverlayError_None)
-                return;
-            const double w_m = 2 * distance_m * std::tan(kHalfFovDeg * M_PI / 180);
-            ov->SetOverlayWidthInMeters(h, float(w_m));
-            ov->SetOverlaySortOrder(h, 200);
-            vr::HmdMatrix34_t m{};
-            m.m[0][0] = m.m[1][1] = m.m[2][2] = 1;
-            m.m[2][3] = float(-distance_m);
-            ov->SetOverlayTransformTrackedDeviceRelative(h, vr::k_unTrackedDeviceIndex_Hmd, &m);
-            overlay = h;
-            ok = true;
-        });
-        if (!ok) {
-            LOG.error("calibration: creating the overlay failed");
+bool CalibrationRunner::Impl::create() {
+    if (overlay && overlay_connection == vr->connection())
+        return true;
+    overlay = dot_overlay = 0;   // A new SteamVR connection has none of the old handles.
+    visible = false;
+    drawn_text.reset();
+    drawn_dot.reset();
+    drawn_scale = -1;
+    std::error_code ec;
+    std::filesystem::create_directories(file("x").parent_path(), ec);
+    if (!dot_file_ready) {
+        // An orange dot with a white ring and a black centre to fixate on.
+        constexpr int n = 128;
+        ui::Canvas dot(n, n);
+        dot.clear(ui::Color::hex(0x000000, 0));
+        dot.fill_circle(n / 2.f, n / 2.f, n / 2.f - 1, ui::Color::hex(0xffaa1e));
+        dot.fill_circle(n / 2.f, n / 2.f, (n / 2.f - 1) * 0.7f, ui::Color::hex(0xffffff));
+        dot.fill_circle(n / 2.f, n / 2.f, (n / 2.f - 1) * 0.18f, ui::Color::hex(0x000000));
+        dot_file_ready = stbi_write_png(file("dot.png").c_str(), n, n, 4, dot.data(), n * 4) != 0;
+        if (!dot_file_ready) {
+            LOG.error("calibration: writing %s failed", file("dot.png").c_str());
             return false;
         }
-        overlay_connection = vr->connection();
-        drawn.reset();
-        if (!gpu.ready() && !gpu_failed) {
-            std::string error;
-            bool gpu_ok = false;
-            vr->with_vr([&] { gpu_ok = gpu.init(kW, kH, &error); });
-            if (!gpu_ok) {
-                LOG.error("calibration: Vulkan setup failed: %s", error.c_str());
-                gpu_failed = true;
-            }
-        }
-        if (gpu_failed)
-            return false;   // SetOverlayRaw crashed vrcompositor on the Frame, so there is no fallback.
     }
-    if (drawn && *drawn == f)
-        return true;
-    draw(f);
-    std::string error;
-    vr::VRVulkanTextureData_t data{};
-    if (!gpu.upload(canvas.data(), &data, &error)) {
-        LOG.error("calibration: upload failed: %s", error.c_str());
+    bool ok = false;
+    vr->with_vr([&] {
+        auto *ov = vr::VROverlay();
+        auto make = [&](const char *key, const char *name, vr::VROverlayHandle_t &h) {
+            auto err = ov->CreateOverlay(key, name, &h);
+            if (err == vr::VROverlayError_KeyInUse && ov->FindOverlay(key, &h) == vr::VROverlayError_None) {
+                ov->DestroyOverlay(h);   // Left over from an earlier runtime that stopped without cleaning up.
+                err = ov->CreateOverlay(key, name, &h);
+            }
+            return err == vr::VROverlayError_None;
+        };
+        vr::VROverlayHandle_t panel = 0, dot = 0;
+        if (!make(kKey, "Babble Calibration", panel))
+            return;
+        if (!make(kDotKey, "Babble Calibration Dot", dot)) {
+            ov->DestroyOverlay(panel);
+            return;
+        }
+        const double w_m = 2 * distance_m * std::tan(kHalfFovDeg * M_PI / 180);
+        ov->SetOverlayWidthInMeters(panel, float(w_m));
+        ov->SetOverlaySortOrder(panel, 200);
+        ov->SetOverlaySortOrder(dot, 201);
+        vr::HmdMatrix34_t m{};
+        m.m[0][0] = m.m[1][1] = m.m[2][2] = 1;
+        m.m[2][3] = float(-distance_m);
+        ov->SetOverlayTransformTrackedDeviceRelative(panel, vr::k_unTrackedDeviceIndex_Hmd, &m);
+        ov->SetOverlayFromFile(dot, file("dot.png").c_str());
+        overlay = panel;
+        dot_overlay = dot;
+        ok = true;
+    });
+    if (!ok) {
+        LOG.error("calibration: creating the overlays failed");
         return false;
     }
-    const bool first = !drawn;
-    vr->with_vr([&] {
-        vr::Texture_t tex{&data, vr::TextureType_Vulkan, vr::ColorSpace_Auto};
-        vr::VROverlay()->SetOverlayTexture(overlay, &tex);
-        if (first)
-            vr::VROverlay()->ShowOverlay(overlay);
-    });
-    drawn = f;
+    overlay_connection = vr->connection();
     return true;
 }
 
+bool CalibrationRunner::Impl::show(const DisplayFrame &f) {
+    if (!create())
+        return false;
+    // The panel: only the text, and only when it changes. Two files take turns, so that SteamVR never reads a file
+    // that is being written.
+    const std::pair<std::string, std::string> text{f.title, f.body};
+    std::string panel_path;
+    if (!drawn_text || *drawn_text != text) {
+        DisplayFrame panel;
+        panel.title = f.title;
+        panel.body = f.body;
+        render_frame(canvas, regular, medium, panel, distance_m);
+        panel_file ^= 1;
+        panel_path = file(panel_file ? "panel_a.png" : "panel_b.png").string();
+        stbi_write_png_compression_level = 2;   // Fast: the file only lives until the next text.
+        if (!stbi_write_png(panel_path.c_str(), kW, kH, 4, canvas.data(), kW * 4)) {
+            LOG.error("calibration: writing %s failed", panel_path.c_str());
+            return false;
+        }
+        drawn_text = text;
+    }
+    const bool move = f.dot != drawn_dot;
+    const float scale = f.dot ? std::max(0.2f, std::round(f.dot_scale * 20) / 20) : 0;
+    const bool resize = f.dot && scale != drawn_scale;
+    if (panel_path.empty() && !move && !resize && visible)
+        return true;
+    vr->with_vr([&] {
+        auto *ov = vr::VROverlay();
+        if (!panel_path.empty())
+            ov->SetOverlayFromFile(overlay, panel_path.c_str());
+        if (f.dot && (move || resize)) {
+            const double r_m = distance_m * std::tan(kDotDeg * M_PI / 180);
+            ov->SetOverlayWidthInMeters(dot_overlay, float(2 * r_m * scale));
+            if (move) {
+                vr::HmdMatrix34_t m{};
+                m.m[0][0] = m.m[1][1] = m.m[2][2] = 1;
+                m.m[0][3] = float(distance_m * std::tan(f.dot->yaw * M_PI / 180));
+                m.m[1][3] = float(distance_m * std::tan(f.dot->pitch * M_PI / 180));
+                m.m[2][3] = float(-distance_m + 0.002);   // Just in front of the panel.
+                ov->SetOverlayTransformTrackedDeviceRelative(dot_overlay, vr::k_unTrackedDeviceIndex_Hmd, &m);
+            }
+        }
+        if (!visible)
+            ov->ShowOverlay(overlay);
+        if (f.dot && (!visible || !drawn_dot))
+            ov->ShowOverlay(dot_overlay);
+        else if (!f.dot && drawn_dot)
+            ov->HideOverlay(dot_overlay);
+    });
+    visible = true;
+    drawn_dot = f.dot;
+    drawn_scale = f.dot ? scale : -1;
+    return true;
+}
+
+// Hides the overlays but keeps them, so that the next calibration does not create and destroy overlays again.
 void CalibrationRunner::Impl::hide() {
-    if (!overlay)
+    if (!visible)
         return;
     if (overlay_connection == vr->connection())
-        vr->with_vr([&] { vr::VROverlay()->DestroyOverlay(overlay); });
-    overlay = 0;
-    drawn.reset();
+        vr->with_vr([&] {
+            vr::VROverlay()->HideOverlay(dot_overlay);
+            vr::VROverlay()->HideOverlay(overlay);
+        });
+    visible = false;
+    drawn_dot.reset();
+    drawn_scale = -1;
+}
+
+void CalibrationRunner::Impl::destroy() {
+    if (overlay && overlay_connection == vr->connection())
+        vr->with_vr([&] {
+            vr::VROverlay()->DestroyOverlay(dot_overlay);
+            vr::VROverlay()->DestroyOverlay(overlay);
+        });
+    overlay = dot_overlay = 0;
+    visible = false;
+    drawn_text.reset();
 }
 
 void CalibrationRunner::Impl::play(Tone t) {
@@ -441,7 +537,7 @@ void CalibrationRunner::run() {
         }
         sleep_ns(16000000);   // About 60 updates per second; the gaze arrives at 15 to 90 Hz.
     }
-    m.hide();
+    m.destroy();
 }
 
 }
