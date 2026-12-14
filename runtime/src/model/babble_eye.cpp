@@ -120,7 +120,19 @@ void BabbleEye::start_session() {
         if (lid_filter_)
             lid_euro_[e].emplace(1, *lid_filter_);
     }
-    // Start from the guided eyelid calibration if it fits the openness source that runs now.
+    seed_lids();
+    for (auto &m : squint_min_)
+        m.reset();
+    if (kit_)
+        kit_->reset_history();
+    set_pupil_windows();
+    last_capture_ns_ = 0;
+    update_rate_.restart();   // The gap before this session is not an update interval.
+}
+
+// Starts the eyelid calibrators from the guided calibration, if it is on and fits the openness source that runs now.
+// Only the pipeline thread calls this.
+void BabbleEye::seed_lids() {
     widen_gain_eye_ = {widen_gain_, widen_gain_};
     {
         std::lock_guard<std::mutex> lock(lid_cal_mutex_);
@@ -145,13 +157,6 @@ void BabbleEye::start_session() {
                      name_.c_str(), lid_cal_.source.c_str());
         }
     }
-    for (auto &m : squint_min_)
-        m.reset();
-    if (kit_)
-        kit_->reset_history();
-    set_pupil_windows();
-    last_capture_ns_ = 0;
-    update_rate_.restart();   // The gap before this session is not an update interval.
 }
 
 // Set the pupil baseline window and the minimum samples for the first baseline, in pupil samples.
@@ -221,7 +226,7 @@ bool BabbleEye::set_option(const std::string &key, const nlohmann::json &value) 
         }
         if (!set_lid_calibration(next))
             return false;
-        reset_pending_ = true;   // Start the eyelids again from the new calibration, or from learning.
+        lid_reseed_pending_ = true;   // Only the eyelid calibrators start again; tracking carries on.
         LOG.info("pipeline %s: eyelid calibration %s", name_.c_str(), next.value("enabled", false) ? "on" : "off");
         return true;
     }
@@ -287,8 +292,15 @@ void BabbleEye::on_stop() {
 }
 
 void BabbleEye::process(const StereoFrame &sf) {
-    if (reset_pending_.exchange(false))
+    if (reset_pending_.exchange(false)) {
+        lid_reseed_pending_ = false;
         start_session();
+    }
+    if (lid_reseed_pending_.exchange(false)) {
+        for (auto &c : openness_)
+            c = eye::OpennessCalibrator(openness_params(), lid_filter_);
+        seed_lids();
+    }
     // Retune after a 10% change in the real update rate, but not more than one time each second.
     update_rate_.tick(sf.capture_ns);
     // The One Euro filters use dt in seconds, which is 0 for the first update.

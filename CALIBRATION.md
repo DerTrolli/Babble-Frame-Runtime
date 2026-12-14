@@ -9,8 +9,9 @@ Babble's gaze comes from the headset's own eye tracker, which SteamVR calibrates
 few degrees off, and often more up and down than sideways. Upstream only has one yaw/pitch/roll offset for both
 eyes, so it cannot fix a gain error or an eye that is worse than the other.
 
-1. Press **Start**, then close the Steam menu.
-2. Keep your head still and look at the centre of each of the 13 dots. Each dot takes about 2 seconds.
+1. Press **Start**, then close the Steam menu. A short screen explains the run and counts down.
+2. Keep your head still and look at the centre of each of the 13 dots. Only the dot shows during the run, a
+   little below straight ahead, and each dot takes about 2 seconds.
 3. The runtime fits a correction for each eye and saves it. It only uses an offset or a full affine map
    (offset, gain and tilt) if that predicts dots it was not fitted on better than the raw gaze (leave-one-out),
    and it drops dots you did not look at.
@@ -35,10 +36,12 @@ Upstream learns each eye's relaxed level during the first seconds of every sessi
 from blinks. That restarts each time you put the headset on, and it can learn a too-high closed level, so a closed
 eye can read 20 to 25% open.
 
-1. Press **Start**, then close the Steam menu.
-2. Look at the dot and relax, then open your eyes wide, then close them at the tone and open them at the second
-   tone. Tones need `pw-play`, `paplay` or `aplay`, which SteamOS has.
-3. The relaxed, wide and closed levels of each eye are saved and used from the start of every session. The relaxed
+1. Press **Start**, then close the Steam menu. A short screen explains the three steps.
+2. Each step shows one word (Relax, Open wide, Close your eyes), counts down from 2 and starts with a tone; the
+   first moment after the tone is ignored, so reacting a little late is fine. Keep your eyes closed until the
+   double tone. Tones need `pw-play`, `paplay` or `aplay`, which SteamOS has.
+3. The relaxed, wide and closed levels of each eye are saved and applied at once, without restarting tracking,
+   and used from the start of every later session. The relaxed
    level still follows slow drift, but the closed level and the wide ceiling stay as measured. If the eye model has
    a Widen head, your widest look also sets the Widen gain of each eye, so full Widen is reachable.
 

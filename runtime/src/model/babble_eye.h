@@ -82,6 +82,8 @@ private:
     // The Widen gain of each view, from the calibration, or widen_gain_. Only the pipeline thread uses it.
     std::array<double, 2> widen_gain_eye_{0.8, 0.8};
     bool set_lid_calibration(const nlohmann::json &value);   // Returns false for a malformed value.
+    void seed_lids();
+    std::atomic<bool> lid_reseed_pending_{false};
 };
 
 }

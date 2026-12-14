@@ -316,7 +316,7 @@ CalibrationSession run_lids(std::function<double(int step, double t, int eye)> l
             continue;
         const auto f = s.frame();
         REQUIRE(f);
-        const int step = f->title.find("relax") != std::string::npos ? 0 : f->title.find("wide") != std::string::npos ? 1 : 2;
+        const int step = f->title.find("Relax") != std::string::npos ? 0 : f->title.find("wide") != std::string::npos ? 1 : 2;
         const std::string key = std::to_string(step);
         if (key != last_title) {
             last_title = key;
@@ -382,7 +382,7 @@ TEST_CASE("calibration session: no eyelid data fails at once") {
     CalibrationSession s;
     s.start(CalibrationSession::Kind::Lids, {}, 0);
     uint64_t now = 0;
-    for (int i = 0; i < 600 && (s.active()); i++)
+    for (int i = 0; i < 1500 && (s.active()); i++)
         s.tick(now += 16 * kMs, false);
     CHECK(s.phase() == CalibrationSession::Phase::Failed);
     CHECK(s.status().find("No eyelid data") == 0);
@@ -439,4 +439,47 @@ TEST_CASE("OpennessCalibrator::seed starts from the calibrated levels and holds 
     for (int i = 0; i < 60; i++)
         c.update(1.3, 0.011);
     CHECK(c.ceiling() == doctest::Approx(1.3).epsilon(0.05));
+}
+
+TEST_CASE("calibration session: instructions come before the run, and the run shows only cues") {
+    CalibrationSession::Options o;
+    SUBCASE("gaze: the intro explains, then only the dot shows, a little below straight ahead") {
+        CalibrationSession s;
+        s.start(CalibrationSession::Kind::Gaze, o, 0);
+        s.tick(10 * kMs, false);
+        REQUIRE(s.phase() == CalibrationSession::Phase::Countdown);
+        auto f = s.frame();
+        REQUIRE(f);
+        CHECK(f->title.find("starts in 6") != std::string::npos);
+        CHECK(f->body.find("nothing to read") != std::string::npos);
+        s.tick(10 * kMs + uint64_t(o.countdown_s * 1000) * kMs, false);
+        REQUIRE(s.phase() == CalibrationSession::Phase::Running);
+        f = s.frame();
+        REQUIRE(f);
+        CHECK(f->title.empty());
+        CHECK(f->body.empty());
+        REQUIRE(f->dot);
+        CHECK(f->dot->pitch == doctest::Approx(o.layout_pitch_deg));
+    }
+    SUBCASE("eyelids: each action counts down, then starts with a tone") {
+        CalibrationSession s;
+        s.start(CalibrationSession::Kind::Lids, o, 0);
+        uint64_t now = 10 * kMs;
+        s.tick(now, false);
+        now += uint64_t(o.countdown_s * 1000) * kMs;
+        s.tick(now, false);
+        REQUIRE(s.phase() == CalibrationSession::Phase::Running);
+        CHECK(s.take_tone() == Tone::None);   // No tone until the first action starts.
+        CHECK(s.frame()->title == "Relax in 2");
+        now += 1100 * kMs;
+        s.tick(now, false);
+        CHECK(s.frame()->title == "Relax in 1");
+        CHECK(s.take_tone() == Tone::None);
+        now += 1000 * kMs;
+        s.tick(now, false);
+        CHECK(s.frame()->title == "Relax");
+        CHECK(s.take_tone() == Tone::Step);
+        s.tick(now + 16 * kMs, false);
+        CHECK(s.take_tone() == Tone::None);   // One tone per action.
+    }
 }

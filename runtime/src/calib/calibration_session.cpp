@@ -32,6 +32,8 @@ void CalibrationSession::start(Kind kind, Options options, uint64_t now_ns) {
     o_ = std::move(options);
     if (o_.dots.empty())
         o_.dots = kDots13;
+    for (auto &d : o_.dots)
+        d.pitch += o_.layout_pitch_deg;
     phase_ = Phase::WaitMenu;
     phase_t_ = step_t_ = last_now_ = now_ns;
     status_ = "Close the Steam menu to start.";
@@ -111,7 +113,8 @@ void CalibrationSession::begin_running(uint64_t now) {
     lid_step_ = LidStep::Neutral;
     lid_try_ = 0;
     lid_window_.clear();
-    tone_ = Tone::Step;
+    // A gaze run starts at once; an eyelid action starts with its own tone after a countdown.
+    tone_ = kind_ == Kind::Gaze ? Tone::Step : Tone::None;
 }
 
 // ---- Gaze ----
@@ -189,8 +192,8 @@ void CalibrationSession::tick_lids(uint64_t now) {
     const double t = since(step_t_, now);
     const char *names[3] = {"relaxed", "wide open", "closed"};
     status_ = std::string("Eyelids: ") + names[int(lid_step_)];
-    if (lid_step_ == LidStep::Closed && t >= o_.lid_ready_s && !collecting_) {
-        collecting_ = true;   // Here this marks that the "close now" tone was played.
+    if (t >= o_.lid_ready_s && !collecting_) {
+        collecting_ = true;   // Here this marks that the tone that starts the action was played.
         tone_ = Tone::Step;
     }
     if (t < o_.lid_ready_s + hold)
@@ -199,7 +202,7 @@ void CalibrationSession::tick_lids(uint64_t now) {
     auto level = [&](int e, double pct, double skip_s) -> std::optional<double> {
         std::vector<double> v;
         for (const auto &s : lid_window_)
-            if (since(step_t_, s.t_ns) >= o_.lid_ready_s + skip_s)
+            if (since(step_t_, s.t_ns) >= o_.lid_ready_s + std::max(skip_s, o_.lid_react_s))
                 v.push_back(e == 0 ? s.left : s.right);
         if (pct < 0) {   // The neutral level: the median without blinks.
             auto m = lid_level(v, 50);
@@ -217,7 +220,7 @@ void CalibrationSession::tick_lids(uint64_t now) {
         std::vector<double> v;
         for (const auto &s : lid_window_) {
             const auto &w = e == 0 ? s.widen_left : s.widen_right;
-            if (w && since(step_t_, s.t_ns) >= o_.lid_ready_s + 0.5)
+            if (w && since(step_t_, s.t_ns) >= o_.lid_ready_s + o_.lid_react_s)
                 v.push_back(*w);
         }
         return lid_level(v, 90);
@@ -240,14 +243,14 @@ void CalibrationSession::tick_lids(uint64_t now) {
             L.widen_head = widen_level(e);
             if (L.wide < L.neutral * 1.03) {
                 ok = false;
-                retry = "Your eyes did not read wider than relaxed. Try opening them wider.";
+                retry = "Once more, a little wider.";
             }
         } else {
             auto c = level(e, 50, 0.7);
             L.closed = c ? *c : L.neutral;
             if (L.closed > L.neutral * 0.75) {
                 ok = false;
-                retry = "Your eyes did not read as closed. Keep them closed until the tone.";
+                retry = "Once more. Keep them closed until the double tone.";
             }
         }
     }
@@ -268,10 +271,8 @@ void CalibrationSession::tick_lids(uint64_t now) {
     lid_try_ = 0;
     if (lid_step_ == LidStep::Neutral) {
         lid_step_ = LidStep::Wide;
-        tone_ = Tone::Step;
     } else if (lid_step_ == LidStep::Wide) {
         lid_step_ = LidStep::Closed;
-        tone_ = Tone::Step;
     } else {
         finish_lids();
     }
@@ -299,17 +300,23 @@ void CalibrationSession::finish_lids() {
 std::optional<DisplayFrame> CalibrationSession::frame() const {
     DisplayFrame f;
     const bool gaze = kind_ == Kind::Gaze;
+    const Angles home{0, o_.layout_pitch_deg};
     switch (phase_) {
     case Phase::WaitMenu:
         f.title = "Close the Steam menu";
         f.body = "Calibration starts when the menu closes.";
         return f;
     case Phase::Countdown: {
+        // Everything the wearer needs to know comes here, before the run, so that nothing has to be read during it.
         const int left = std::max(1, int(std::ceil(o_.countdown_s - since(phase_t_, last_now_))));
-        f.title = "Starting in " + std::to_string(left);
-        f.body = gaze ? "Keep your head still and follow the dot with your eyes only."
-                      : "Look at the dot and follow the instructions. You'll hear a tone at each step.";
-        f.dot = Angles{0, 0};
+        f.title = (gaze ? "Gaze calibration starts in " : "Eyelid calibration starts in ") + std::to_string(left);
+        f.body = gaze ? "Keep your head still and look at the centre of each dot.\n"
+                        "The dot moves on by itself. There is nothing to read during the run.\n"
+                        "Open the Steam menu to cancel."
+                      : "Look at the dot. Each step shows its word, counts down and starts with a tone:\n"
+                        "Relax, then Open wide, then Close your eyes.\n"
+                        "Keep your eyes closed until the double tone.";
+        f.dot = home;
         f.dot_scale = 0.6f;
         return f;
     }
@@ -319,10 +326,8 @@ std::optional<DisplayFrame> CalibrationSession::frame() const {
         return std::nullopt;
     }
     const double t = since(step_t_, last_now_);
-    if (gaze) {
+    if (gaze) {   // Only the dot: text pulls the eyes away from it.
         const size_t n = o_.dots.size();
-        f.title = "Look at the centre of the dot";
-        f.body = try_ > 0 ? "Hold your eyes still on the dot." : "Keep your head still. Open the Steam menu to cancel.";
         f.dot = o_.dots[std::min(dot_, n - 1)];
         const double start = o_.grow_s + o_.settle_s;
         if (t < o_.grow_s)
@@ -334,26 +339,22 @@ std::optional<DisplayFrame> CalibrationSession::frame() const {
         f.progress = float((double(dot_) + std::min(1.0, t / (start + o_.collect_s))) / double(n));
         return f;
     }
-    f.dot = Angles{0, 0};
+    f.dot = home;
     f.dot_scale = 0.6f;
-    const bool reading = t >= o_.lid_ready_s;
-    switch (lid_step_) {
-    case LidStep::Neutral:
-        f.title = "Look at the dot and relax";
-        f.body = reading ? "Hold still..." : "Keep your eyes open normally, as you would in a game.";
-        f.progress = float(std::min(1.0, t / (o_.lid_ready_s + o_.lid_neutral_s)) / 3);
-        break;
-    case LidStep::Wide:
-        f.title = "Open your eyes wide";
-        f.body = reading ? "Wider... hold it." : "Open your eyes as wide as you comfortably can.";
-        f.progress = float((1 + std::min(1.0, t / (o_.lid_ready_s + o_.lid_wide_s))) / 3);
-        break;
-    case LidStep::Closed:
-        f.title = reading ? "Close your eyes now" : "Next: close your eyes";
-        f.body = reading ? "Open them at the second tone." : "Close them at the tone and keep them closed until the next tone.";
-        f.progress = float((2 + std::min(1.0, t / (o_.lid_ready_s + o_.lid_closed_s))) / 3);
-        break;
+    const char *cue = lid_step_ == LidStep::Neutral ? "Relax" : lid_step_ == LidStep::Wide ? "Open wide" : "Close your eyes";
+    const double hold = lid_step_ == LidStep::Neutral ? o_.lid_neutral_s
+                        : lid_step_ == LidStep::Wide  ? o_.lid_wide_s
+                                                      : o_.lid_closed_s;
+    if (t < o_.lid_ready_s) {
+        f.title = std::string(cue) + " in " + std::to_string(std::max(1, int(std::ceil(o_.lid_ready_s - t))));
+        if (lid_try_ > 0)
+            f.body = lid_step_ == LidStep::Wide ? "Once more, a little wider." : "Once more.";
+        else if (lid_step_ == LidStep::Closed)
+            f.body = "Keep them closed until the double tone.";
+    } else {
+        f.title = cue;
     }
+    f.progress = float((int(lid_step_) + std::min(1.0, t / (o_.lid_ready_s + hold))) / 3);
     return f;
 }
 

@@ -65,12 +65,19 @@ install)
   [[ "$(uname -m)" == aarch64 ]] || { echo "run this on the headset" >&2; exit 1; }
   [[ -x "$here/install.sh" ]] || { echo "install.sh must be next to this script" >&2; exit 1; }
   stamp="$(date +%Y%m%d-%H%M%S)"
-  b="$backups/$stamp"
-  mkdir -p "$b"
-  [[ -d "$dir" ]] && cp -a "$dir" "$b/babble"
-  [[ -f "$vrpath" ]] && cp -a "$vrpath" "$b/openvrpaths.vrpath"
-  [[ -f "$settings" ]] && cp -a "$settings" "$b/settings.json"
-  echo "saved the current state to $b"
+  last="$(ls -1d "$backups"/*/ 2>/dev/null | grep -v "\.restored/$" | sort | tail -1 || true)"
+  if [[ -f "$dir/.fork-build" && -n "$last" ]]; then
+    # Updating one fork build to another: keep the backup from before the first fork install, so that
+    # --rollback still goes straight back to what was there before the fork.
+    echo "updating the fork build; --rollback still restores ${last%/}"
+  else
+    b="$backups/$stamp"
+    mkdir -p "$b"
+    [[ -d "$dir" ]] && cp -a "$dir" "$b/babble"
+    [[ -f "$vrpath" ]] && cp -a "$vrpath" "$b/openvrpaths.vrpath"
+    [[ -f "$settings" ]] && cp -a "$settings" "$b/settings.json"
+    echo "saved the current state to $b"
+  fi
   if [[ -n "$tarball" ]]; then
     "$here/install.sh" "$tarball" --no-restart
   else

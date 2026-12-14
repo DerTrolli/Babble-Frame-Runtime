@@ -36,7 +36,7 @@ struct LidSample {
 
 // What the calibration overlay shows.
 struct DisplayFrame {
-    std::string title, body;
+    std::string title, body;     // body can have several lines, split by '\n'.
     std::optional<Angles> dot;   // The dot position in head-centre degrees, or none.
     float dot_scale = 1;         // 0..1 for the grow and shrink of the dot.
     float progress = 0;          // 0..1 for the whole calibration.
@@ -53,7 +53,9 @@ public:
     struct Options {
         double distance_m = 2.0;     // The distance of the dot plane from the head centre.
         double ipd_m = 0.063;
-        double countdown_s = 3.0;
+        double countdown_s = 6.0;    // The instruction screen before the run, after the Steam menu closes.
+        // The dots are this many degrees below the head's forward direction, where eyes rest in a headset.
+        double layout_pitch_deg = -5;
         double timeout_menu_s = 60;  // Give up if the Steam menu stays open this long.
         // Gaze timing for each dot.
         double grow_s = 0.25, settle_s = 0.6, collect_s = 1.0;
@@ -61,8 +63,9 @@ public:
         size_t min_dots = 6;         // The minimum steady dots for each eye.
         std::vector<Angles> dots = kDots13;
         // Eyelid timing.
-        double lid_ready_s = 2.0;    // The time to read an instruction before the samples count.
-        double lid_neutral_s = 3.0, lid_wide_s = 3.0, lid_closed_s = 3.0;
+        double lid_ready_s = 2.0;    // The countdown before each eyelid action; a tone then starts the action.
+        double lid_react_s = 0.8;    // Samples in the first part of an action are ignored (reaction time).
+        double lid_neutral_s = 3.0, lid_wide_s = 3.0, lid_closed_s = 3.2;   // The length of each action.
         int lid_tries = 2;
         std::string openness_source = "model";   // Stored with the eyelid result; it only fits the same source.
         std::string created;                     // A timestamp to store with the result.

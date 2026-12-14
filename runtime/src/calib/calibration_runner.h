@@ -28,7 +28,7 @@ class Font;
 namespace calib {
 
 // The calibration overlay canvas: kOverlayW x kOverlayH pixels spanning +-kOverlayHalfFovDeg of yaw at the dot plane.
-inline constexpr int kOverlayW = 1280, kOverlayH = 960;
+inline constexpr int kOverlayW = 1280, kOverlayH = 1080;
 inline constexpr double kOverlayHalfFovDeg = 36;
 // Draws one frame of the calibration overlay, without OpenVR so that tests and previews can use it.
 void render_frame(ui::Canvas &c, const ui::Font &regular, const ui::Font &medium, const DisplayFrame &f,

@@ -216,16 +216,26 @@ void render_frame(ui::Canvas &canvas, const ui::Font &regular, const ui::Font &m
         return std::pair<float, float>{float(kW / 2.0 + distance_m * std::tan(a.yaw * M_PI / 180) * px_per_m),
                                        float(kH / 2.0 - distance_m * std::tan(a.pitch * M_PI / 180) * px_per_m)};
     };
-    // The text sits just above the centre, so that it can be read without looking far away from the dots.
+    // The text sits a little below the dot at the start, where the eyes rest, and never at the top of the view.
     auto centred = [&](const ui::Font &font, const std::string &text, float px, float y, Color c) {
         if (!font.loaded())
             return;
         font.draw(canvas, (kW - font.measure(text, px)) / 2, y, text, px, c);
     };
-    const bool dot_near_text = f.dot && f.dot->pitch > 4 && std::fabs(f.dot->yaw) < 20;
-    const float ty = dot_near_text ? kH * 0.78f : kH * 0.34f;
-    centred(medium, f.title, 40, ty, Color::hex(0xffffff));
-    centred(regular, f.body, 26, ty + 44, Color::hex(0xb8c0cc));
+    const float home_y = to_px({0, -5}).second;
+    float ty = home_y + 110;
+    if (f.dot && f.dot->pitch < -12 && std::fabs(f.dot->yaw) < 20)
+        ty = home_y - 160;   // Keep clear of a low dot.
+    if (!f.title.empty()) {
+        centred(medium, f.title, 44, ty, Color::hex(0xffffff));
+        ty += 52;
+    }
+    for (size_t at = 0; at <= f.body.size() && !f.body.empty();) {
+        const size_t nl = std::min(f.body.find('\n', at), f.body.size());
+        centred(regular, f.body.substr(at, nl - at), 26, ty, Color::hex(0xb8c0cc));
+        ty += 36;
+        at = nl + 1;
+    }
     if (f.dot) {
         auto [x, y] = to_px(*f.dot);
         const float r = float(distance_m * std::tan(kDotDeg * M_PI / 180) * px_per_m) * std::max(0.2f, f.dot_scale);
@@ -234,7 +244,7 @@ void render_frame(ui::Canvas &canvas, const ui::Font &regular, const ui::Font &m
         canvas.fill_circle(x, y, std::max(2.5f, r * 0.18f), Color::hex(0x000000));
     }
     if (f.progress > 0) {
-        const ui::Rect bar{kW * 0.3f, kH * 0.93f, kW * 0.4f, 8};
+        const ui::Rect bar{kW * 0.3f, kH * 0.9f, kW * 0.4f, 8};
         canvas.fill_rect(bar, Color::hex(0x2a3140), 4);
         canvas.fill_rect({bar.x, bar.y, bar.w * std::clamp(f.progress, 0.f, 1.f), bar.h}, Color::hex(0xffaa1e), 4);
     }
@@ -410,7 +420,8 @@ void CalibrationRunner::run() {
                 m.end_frame.title = s.phase() == Phase::Done        ? "Calibration saved"
                                     : s.phase() == Phase::Cancelled ? "Calibration cancelled"
                                                                     : "Calibration failed";
-                m.end_frame.body = s.phase() == Phase::Done ? "You can look around again." : "Nothing changed.";
+                m.end_frame.body = s.phase() == Phase::Done ? "It is applied now and kept after restarts.\nYou can look around again."
+                                                            : "Nothing changed.";
                 m.end_until = menu ? 0 : now + 2500000000ull;
                 LOG.info("calibration: %s", s.status().c_str());
             }
