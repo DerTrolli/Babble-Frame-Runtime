@@ -2,8 +2,10 @@
 
 # Babble Frame Runtime
 
-> **Fork:** this fork adds optional per-eye gaze and eyelid calibration (Eye Tracking → Calibration). See
-> [CALIBRATION.md](CALIBRATION.md) and [FORK.md](FORK.md). Everything else is Project Babble's work.
+> **Fork, work in progress:** this personal fork adds optional per-eye gaze and eyelid calibration (Eye Tracking →
+> Calibration). It is built with the help of Claude (an AI assistant) and is not an official Project Babble release.
+> See [CALIBRATION.md](CALIBRATION.md) and [FORK.md](FORK.md). It is merged with upstream weekly; everything else is
+> Project Babble's work.
 
 Eye and mouth expression tracking that runs on the Steam Frame itself.
 
