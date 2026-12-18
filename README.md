@@ -2,6 +2,8 @@
 
 # Babble Frame Runtime
 
+Part of Trolli Tools: https://github.com/DerTrolli/frame-hand-tests
+
 > **Fork, work in progress:** this personal fork adds optional per-eye gaze and eyelid calibration (Eye Tracking →
 > Calibration). It is built with the help of Claude (an AI assistant) and is not an official Project Babble release.
 > See [CALIBRATION.md](CALIBRATION.md) and [FORK.md](FORK.md). It is merged with upstream weekly; everything else is
@@ -61,3 +63,9 @@ unused models. Every profile has all three outputs: VRCFaceTracking, VRChat Nati
 ## License
 
 Licensed under the [GNU General Public License v3.0](LICENSE). Third-party code in `third_party/` keeps its own license.
+
+## Credits and licences
+
+This fork is built on Project Babble's Babble Frame Runtime and stays GPL-3.0. Project Babble made the runtime, the
+models and the VRCFaceTracking module. Bundled libraries, fonts, icons and models, and what is and is not established
+about their licences, are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
