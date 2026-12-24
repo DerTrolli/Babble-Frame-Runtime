@@ -2,6 +2,7 @@
 
 #include "babble_version.h"
 #include "calib/calibration_runner.h"
+#include "model/steamvr_gaze.h"
 #include "camera/tracking_source.h"
 #include "camera/usb/babble_usb_source.h"
 #include "camera/usb/uvc.h"
@@ -1391,7 +1392,9 @@ int main(int argc, char **argv) {
                 strftime(when, sizeof(when), "%Y-%m-%dT%H:%M:%S", localtime(&wall));
                 return std::string(when);
             };
-            if ((ca == CA::StartGaze && !gaze_pipeline.empty()) || (ca == CA::StartLids && !eye_pipeline.empty())) {
+            // The gaze correction is retired (see gaze::kCalibrationApplies), so only the eyelids can be calibrated.
+            const bool gaze_cal = gaze::kCalibrationApplies && !gaze_pipeline.empty();
+            if ((ca == CA::StartGaze && gaze_cal) || (ca == CA::StartLids && !eye_pipeline.empty())) {
                 calib::CalibrationSession::Options o;
                 o.created = now_text();
                 if (!eye_pipeline.empty())
@@ -1399,11 +1402,11 @@ int main(int argc, char **argv) {
                 calibration.request(ca == CA::StartGaze ? Kind::Gaze : Kind::Lids, o);
             } else if (ca == CA::Cancel) {
                 calibration.cancel();
-            } else if ((ca == CA::GazeOn || ca == CA::GazeOff) && !gaze_pipeline.empty()) {
+            } else if ((ca == CA::GazeOn || ca == CA::GazeOff) && gaze_cal) {
                 apply_setting(gaze_cal_id() + "/enabled", ca == CA::GazeOn, Origin::Dashboard);
             } else if ((ca == CA::LidsOn || ca == CA::LidsOff) && !eye_pipeline.empty()) {
                 apply_setting(lid_cal_id() + "/enabled", ca == CA::LidsOn, Origin::Dashboard);
-            } else if (ca == CA::ResetGaze && !gaze_pipeline.empty()) {
+            } else if (ca == CA::ResetGaze && gaze_cal) {
                 apply_setting(gaze_cal_id(), json{{"enabled", false}}, Origin::Dashboard);
                 calibration.set_status(Kind::Gaze, "Gaze calibration removed.");
             } else if (ca == CA::ResetLids && !eye_pipeline.empty()) {
@@ -1449,7 +1452,8 @@ int main(int argc, char **argv) {
                     }
                     return c;
                 };
-                st.calibration.gaze = row(gaze_pipeline, gaze_cal_id(), Kind::Gaze);
+                if (gaze::kCalibrationApplies)
+                    st.calibration.gaze = row(gaze_pipeline, gaze_cal_id(), Kind::Gaze);
                 st.calibration.lids = row(eye_pipeline, lid_cal_id(), Kind::Lids);
             }
             st.steamvr = steamvr.connected();

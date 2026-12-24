@@ -206,7 +206,9 @@ bool SteamVrGaze::init() {
             calibration_ = *c;
             calibration_json_ = cal;
             if (c->enabled)
-                LOG.info("pipeline %s: per-eye gaze calibration on", name_.c_str());
+                LOG.info(gaze::kCalibrationApplies ? "pipeline %s: per-eye gaze calibration on"
+                                                   : "pipeline %s: a saved gaze calibration is ignored (retired)",
+                         name_.c_str());
         }
     }
 
@@ -256,7 +258,8 @@ bool SteamVrGaze::set_option(const std::string &key, const nlohmann::json &value
         if (!c)
             return false;
         if (c->enabled != calibration_.enabled || key == "calibration")
-            LOG.info("pipeline %s: per-eye gaze calibration %s", name_.c_str(), c->enabled ? "on" : "off");
+            LOG.info("pipeline %s: per-eye gaze calibration %s", name_.c_str(),
+                     !gaze::kCalibrationApplies ? "ignored (retired)" : c->enabled ? "on" : "off");
         calibration_ = *c;
         calibration_json_ = std::move(next);
         return true;
@@ -312,7 +315,7 @@ void SteamVrGaze::publish_deg(calib::Angles left, calib::Angles right, uint64_t 
     deps_.state.update(raw);
     {
         std::lock_guard<std::mutex> lock(calibration_mutex_);
-        if (calibration_.enabled) {
+        if (gaze::kCalibrationApplies && calibration_.enabled) {
             left = calibration_.left.apply(left);
             right = calibration_.right.apply(right);
         }

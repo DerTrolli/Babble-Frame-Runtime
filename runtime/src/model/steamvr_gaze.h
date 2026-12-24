@@ -40,6 +40,11 @@ std::optional<std::array<double, 2>> direction_deg(double x, double y, double z,
 // Limit an angle in degrees to +-max_deg and scale it for the module.
 double scale_deg(double deg, double max_deg, Scaling scaling);
 
+// The per-eye gaze correction is retired (Trolli, 2026-12-24). SteamVR re-calibrates its eye model by itself on each
+// wear, so a fixed correction goes stale: one run on 2026-12-22 measured the gaze 8 degrees off and pushed VRChat's
+// gaze to the left. A saved correction is still read and kept in the settings, but never applied.
+inline constexpr bool kCalibrationApplies = false;
+
 // The optional per-eye correction from the Calibrate page: the value of the "calibration" option.
 struct Calibration {
     bool enabled = false;

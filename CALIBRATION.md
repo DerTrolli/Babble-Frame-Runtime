@@ -3,7 +3,13 @@
 This fork adds an optional **Calibration** page to the Babble tab: SteamVR dashboard → Babble → Eye Tracking →
 Calibration. Nothing changes until you run a calibration, and each one has an on/off switch and a Reset.
 
-## Gaze
+## Gaze (retired)
+
+> **Retired on 2026-12-24.** The gaze correction is no longer offered or applied; only the eyelid calibration
+> remains. SteamVR re-calibrates its eye model by itself each time the headset is worn, so a fixed correction goes
+> stale. One run on 2026-12-22 measured the gaze about 8° off and, while it was on, pushed the gaze sent to VRChat
+> about 8° to the left. A saved `pipelines.gaze.calibration` is still read, so old settings load, but it is ignored
+> (`gaze::kCalibrationApplies` in `runtime/src/model/steamvr_gaze.h`). The text below describes the dormant code.
 
 Babble's gaze comes from the headset's own eye tracker, which SteamVR calibrates by itself. On some faces it is a
 few degrees off, and often more up and down than sideways. Upstream only has one yaw/pitch/roll offset for both

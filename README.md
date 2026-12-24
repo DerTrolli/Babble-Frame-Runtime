@@ -2,7 +2,7 @@
 
 # Babble Frame Runtime
 
-> **Fork, work in progress:** this personal fork adds optional per-eye gaze and eyelid calibration (Eye Tracking →
+> **Fork, work in progress:** this personal fork adds an optional eyelid calibration (Eye Tracking →
 > Calibration). It is built with the help of Claude (an AI assistant) and is not an official Project Babble release.
 > See [CALIBRATION.md](CALIBRATION.md) and [FORK.md](FORK.md). It is merged with upstream weekly; everything else is
 > Project Babble's work.

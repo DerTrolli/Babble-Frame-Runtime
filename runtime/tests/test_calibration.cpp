@@ -513,3 +513,9 @@ TEST_CASE("calibration session: a gaze run beeps only at start and end, and logs
     CHECK(events.front() == "waiting for the Steam menu to close");
     CHECK(events.back() == "running");
 }
+
+TEST_CASE("steamvr_gaze: the gaze correction is retired; a saved one still parses but is never applied") {
+    CHECK_FALSE(gaze::kCalibrationApplies);
+    auto c = gaze::Calibration::from_json(nlohmann::json{{"enabled", true}, {"left", {{"a", {1, 0, 0, 1}}, {"b", {-9.9, 0.6}}}}});
+    CHECK(c);   // Old settings stay readable, so nothing fails at start.
+}
