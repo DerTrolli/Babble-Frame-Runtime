@@ -56,6 +56,7 @@ private:
     void retune(double hz);
     void set_pupil_windows();
     eye::PupilTracker::Guard pupil_guard() const;
+    bool pupil_hold_logged_[2] = {false, false};
     eye::UpdateRate update_rate_{90.0};
     eye::RateScale tuned_;
     uint64_t last_retune_ns_ = 0;

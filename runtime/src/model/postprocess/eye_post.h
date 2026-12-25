@@ -155,14 +155,25 @@ public:
     // - the shown size follows trusted samples that are lookback_s old, and the samples of the last lookback_s are
     //   dropped when the trust ends, so the start of a squint never reaches the display or the baseline;
     // - after a hold, the shown size returns at recover_rate times the normal rate for recover_s.
+    // - with relative on, the openness gate is a fraction of this eye's relaxed openness (an upper percentile over
+    //   ref_window_s, at least ref_floor), and the squint gate is a rise above its resting level (a lower
+    //   percentile), so an eye that rests lower than usual still gets a live pupil. Until ref_min_s of samples
+    //   exist, the eye counts as open from start_open.
     struct Guard {
         double lookback_s = 0;
         double squint_gate = 2.0;   // Above 1 means off.
         double squint_hys = 0.05;
         double recover_s = 0;
         double recover_rate = 1.0;
+        bool relative = false;
+        double ref_window_s = 60, ref_min_s = 3, ref_floor = 0.3, start_open = 0.5;
+        double open_pct = 80, squint_rest_pct = 20;
     };
     void set_guard(const Guard &g) { guard_ = g; }
+    // How long the pupil has been held without a live value, in seconds of update time (0 while live).
+    double held_s() const { return held_s_; }
+    std::optional<double> relaxed() const { return open_ref_; }
+    std::optional<double> squint_rest() const { return squint_ref_; }
 
     // Set d (the pupil diameter, in mm from the eye kit) to nullopt if no new pupil output arrived after the last
     // update. Result::px and the rate are in the units of d. squint is 0..1 (0 without a squint head).
@@ -184,7 +195,12 @@ private:
     size_t base_window_, base_min_;
     std::optional<double> target_, disp_, base_;
     Guard guard_;
-    double t_ = 0, recover_until_ = -1;
+    double t_ = 0, recover_until_ = -1, held_s_ = 0;
+    // Time-sampled history (every 0.1 s) for the relative gates, and their cached percentiles.
+    std::deque<std::pair<double, double>> open_hist_, squint_hist_;
+    double last_hist_t_ = -1, last_ref_t_ = -1;
+    std::optional<double> open_ref_, squint_ref_;
+    void update_refs(double openness, double squint);
     bool squint_ok_ = true;
     std::deque<std::pair<double, double>> pending_;   // Trusted samples younger than lookback_s: (time, diameter).
     void add_trusted(double px);

@@ -122,6 +122,7 @@ void BabbleEye::start_session() {
             lid_euro_[e].emplace(1, *lid_filter_);
     }
     seed_lids();
+    pupil_hold_logged_[0] = pupil_hold_logged_[1] = false;
     for (auto &m : squint_min_)
         m.reset();
     if (kit_)
@@ -167,6 +168,7 @@ eye::PupilTracker::Guard BabbleEye::pupil_guard() const {
     g.squint_gate = cfg_.value("pupil_squint_gate", 2.0);
     g.recover_s = std::max(0.0, cfg_.value("pupil_recover_s", 0.0));
     g.recover_rate = std::clamp(cfg_.value("pupil_recover_rate", 1.0), 0.05, 1.0);
+    g.relative = cfg_.value("pupil_gate_relative", false);
     return g;
 }
 
@@ -383,6 +385,16 @@ void BabbleEye::process(const StereoFrame &sf) {
         // The tracker gates the pupil on the calibrated openness and holds a recent value through blinks.
         // A squint covers part of the pupil, so the tracker holds the size from before it.
         auto r = trackers_[e].update(o[e], pupil[e], tuned_.k(), dt, squint[e]);
+        // Log a pupil that stays held, so that a stuck gate shows in the log.
+        const auto &tr = trackers_[e];
+        if (!pupil_hold_logged_[e] && tr.held_s() > 10) {
+            pupil_hold_logged_[e] = true;
+            LOG.warn("pipeline %s: pupil of view %d held for 10 s (openness %.2f, relaxed %.2f, squint %.2f, rest %.2f)",
+                     name_.c_str(), e, o[e], tr.relaxed().value_or(-1), squint[e], tr.squint_rest().value_or(-1));
+        } else if (pupil_hold_logged_[e] && tr.held_s() == 0) {
+            pupil_hold_logged_[e] = false;
+            LOG.info("pipeline %s: pupil of view %d live again", name_.c_str(), e);
+        }
         dil[e] = eye::dilation(r, pupil_gain_);
         shown_mm[e] = r.px;
     }

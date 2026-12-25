@@ -225,21 +225,59 @@ void PupilTracker::add_trusted(double px) {
         base_ = median(std::vector<double>(base_buf_.begin(), base_buf_.end()));
 }
 
+// Keep 0.1 s samples of the openness and the squint, and their relaxed and resting levels every 0.5 s.
+void PupilTracker::update_refs(double openness, double squint) {
+    if (last_hist_t_ < 0 || t_ - last_hist_t_ >= 0.1) {
+        last_hist_t_ = t_;
+        open_hist_.emplace_back(t_, openness);
+        squint_hist_.emplace_back(t_, squint);
+        while (!open_hist_.empty() && open_hist_.front().first < t_ - guard_.ref_window_s)
+            open_hist_.pop_front();
+        while (!squint_hist_.empty() && squint_hist_.front().first < t_ - guard_.ref_window_s)
+            squint_hist_.pop_front();
+    }
+    if (open_hist_.empty() || open_hist_.back().first - open_hist_.front().first < guard_.ref_min_s)
+        return;
+    if (open_ref_ && t_ - last_ref_t_ < 0.5)
+        return;
+    last_ref_t_ = t_;
+    std::vector<double> o, s;
+    for (const auto &[t, v] : open_hist_)
+        o.push_back(v);
+    for (const auto &[t, v] : squint_hist_)
+        s.push_back(v);
+    open_ref_ = std::max(guard_.ref_floor, percentile(std::move(o), guard_.open_pct));
+    squint_ref_ = percentile(std::move(s), guard_.squint_rest_pct);
+}
+
 PupilTracker::Result PupilTracker::update(double openness, std::optional<double> d, double k, double dt_s,
                                           double squint) {
     t_ += std::max(0.0, dt_s);
-    if (open_ && openness < gate_)
+    double close_at = gate_, open_at = gate_ + hys_, squint_at = guard_.squint_gate;
+    if (guard_.relative) {
+        update_refs(openness, squint);
+        if (open_ref_) {   // The gates follow this eye's own relaxed openness and resting squint.
+            close_at = gate_ * *open_ref_;
+            open_at = (gate_ + hys_) * *open_ref_;
+            squint_at = *squint_ref_ + guard_.squint_gate;
+        } else {   // No relaxed level yet: a reasonably open eye counts.
+            close_at = open_at = guard_.start_open;
+            squint_at = 2.0;
+        }
+    }
+    if (open_ && openness < close_at)
         open_ = false;
-    else if (!open_ && openness >= gate_ + hys_)
+    else if (!open_ && openness >= open_at)
         open_ = true;
-    if (squint_ok_ && squint >= guard_.squint_gate)
+    if (squint_ok_ && squint >= squint_at)
         squint_ok_ = false;
-    else if (!squint_ok_ && squint < guard_.squint_gate - guard_.squint_hys)
+    else if (!squint_ok_ && squint < squint_at - guard_.squint_hys)
         squint_ok_ = true;
     const bool trusted = open_ && squint_ok_;
     since_ = trusted ? since_ + 1 : 0;
     const bool live = trusted && since_ > hold_;
     const bool delayed = guard_.lookback_s > 0;
+    held_s_ = live ? 0.0 : held_s_ + std::max(0.0, dt_s);
     if (live) {
         if (held_n_ > 0 && guard_.recover_s > 0)
             recover_until_ = t_ + guard_.recover_s;   // Coming back from a hold: return slowly.

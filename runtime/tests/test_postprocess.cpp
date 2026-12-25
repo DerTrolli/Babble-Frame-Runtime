@@ -466,7 +466,9 @@ double measured(const EyeMoment &m) { return m.pupil * (m.open >= 0.8 ? 1.0 : st
 
 struct PupilRun {
     std::vector<std::pair<double, double>> dil;   // (time, dilation)
-    double base = 0;
+    double base = 0, held_end = 0;
+    int live = 0, n = 0;
+    double live_frac() const { return n ? double(live) / n : 0; }
     double min_between(double a, double b) const {
         double m = 1;
         for (auto [t, v] : dil)
@@ -484,7 +486,8 @@ struct PupilRun {
 
 // Runs the tracker as babble_eye does: the defaults of defaults.json with the guard, or the old settings without.
 // 60 s of open eyes first, so that the baseline exists, then the profile from t = 0.
-PupilRun run_pupil(double hz, bool guard, const std::function<EyeMoment(double)> &profile, double seconds) {
+PupilRun run_pupil(double hz, bool guard, const std::function<EyeMoment(double)> &profile, double seconds,
+                   EyeMoment warm = {4.0, 1.0, 0.0}, double warm_s = 60) {
     const eye::RateScale r{90, hz};
     const double gate = guard ? 0.72 : 0.4, hys = guard ? 0.08 : 0.1, hold_s = guard ? 0.2 : 0.1;
     const double gain = guard ? 1.25 : 2.0;
@@ -495,21 +498,24 @@ PupilRun run_pupil(double hz, bool guard, const std::function<EyeMoment(double)>
         g.squint_gate = 0.4;
         g.recover_s = 0.6;
         g.recover_rate = 0.3;
+        g.relative = true;
         t.set_guard(g);
     }
     t.set_base_window(r.count(60 * 90), r.count(2 * 90));
     const double dt = 1.0 / hz;
     PupilRun out;
-    for (double s = -60; s < seconds; s += dt) {
-        const EyeMoment m = s < 0 ? EyeMoment{4.0, 1.0, 0.0} : profile(s);
+    for (double s = -warm_s; s < seconds; s += dt) {
+        const EyeMoment m = s < 0 ? warm : profile(s);
         auto res = t.update(m.open, measured(m), r.k(), dt, m.squint);
         if (s >= 0) {
-            auto d = eye::dilation(res, gain);
-            REQUIRE(d);
-            out.dil.emplace_back(s, *d);
+            out.n++;
+            out.live += res.live;
+            if (auto d = eye::dilation(res, gain))
+                out.dil.emplace_back(s, *d);
         }
     }
     out.base = t.base().value_or(0);
+    out.held_end = t.held_s();
     return out;
 }
 
@@ -569,6 +575,46 @@ TEST_CASE("pupil guard: squints and blinks no longer shrink the pupils, and real
             auto light = [](double t) { return EyeMoment{t < 1 ? 4.0 : t < 2 ? 4.0 - 1.5 * (t - 1) : 2.5, 1.0, 0.0}; };
             const auto run = run_pupil(hz, true, light, 6);
             CHECK(run.at(4.0) < 0.2);
+        }
+    }
+}
+
+TEST_CASE("pupil guard: eyes that rest lower, look down or rest with a squint still get live pupils") {
+    // Blinks every 4 s, and a real change from 4 to 2.5 mm between 5 and 6 s, around a resting openness and squint.
+    auto day = [](double rest_open, double rest_squint) {
+        return [=](double t) {
+            const double p = std::fmod(t, 4.0);
+            const double o = p < 0.075 ? rest_open * (1 - p / 0.075 * 0.95)
+                             : p < 0.15 ? rest_open * (0.05 + (p - 0.075) / 0.075 * 0.95)
+                                        : rest_open;
+            return EyeMoment{t < 5 ? 4.0 : t < 6 ? 4.0 - 1.5 * (t - 5) : 2.5, o, rest_squint};
+        };
+    };
+    for (double hz : {15.0, 90.0}) {
+        CAPTURE(hz);
+        for (double rest : {0.70, 0.75, 0.78, 0.85}) {
+            CAPTURE(rest);
+            const auto run = run_pupil(hz, true, day(rest, 0.0), 16, {4.0, rest, 0.0});
+            REQUIRE_FALSE(run.dil.empty());
+            CHECK(run.live_frac() > 0.8);
+            CHECK(run.at(10) < 0.2);   // The real change shows.
+        }
+        SUBCASE("resting squint of 0.4") {
+            const auto run = run_pupil(hz, true, day(1.0, 0.4), 16, {4.0, 1.0, 0.4});
+            CHECK(run.live_frac() > 0.8);
+            CHECK(run.at(10) < 0.2);
+        }
+        SUBCASE("looking down for 10 s holds the size, then goes live again") {
+            auto down = [](double t) { return EyeMoment{4.0, t >= 1 && t < 11 ? 0.55 : 1.0, 0.0}; };
+            const auto run = run_pupil(hz, true, down, 16);
+            CHECK(run.min_between(0, 16) > 0.42);
+            CHECK(run.held_end == 0);
+            CHECK(run.at(15.9) == doctest::Approx(0.5).epsilon(0.05));
+        }
+        SUBCASE("at the start, before a relaxed level exists, an eye resting at 0.70 gets a value") {
+            const auto run = run_pupil(hz, true, day(0.70, 0.0), 4, {4.0, 0.70, 0.0}, 0.0);
+            CHECK(run.live > 0);
+            CHECK(run.held_end == 0);
         }
     }
 }
