@@ -167,6 +167,7 @@ public:
         double recover_rate = 1.0;
         bool relative = false;
         double ref_window_s = 60, ref_min_s = 3, ref_floor = 0.3, start_open = 0.5;
+        double ref_cap = 1.0;   // Openness 1 is relaxed; above it is Widen, which must not raise the gate.
         double open_pct = 80, squint_rest_pct = 20;
     };
     void set_guard(const Guard &g) { guard_ = g; }

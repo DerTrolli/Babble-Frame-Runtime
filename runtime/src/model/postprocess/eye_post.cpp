@@ -246,7 +246,7 @@ void PupilTracker::update_refs(double openness, double squint) {
         o.push_back(v);
     for (const auto &[t, v] : squint_hist_)
         s.push_back(v);
-    open_ref_ = std::max(guard_.ref_floor, percentile(std::move(o), guard_.open_pct));
+    open_ref_ = std::clamp(percentile(std::move(o), guard_.open_pct), guard_.ref_floor, guard_.ref_cap);
     squint_ref_ = percentile(std::move(s), guard_.squint_rest_pct);
 }
 

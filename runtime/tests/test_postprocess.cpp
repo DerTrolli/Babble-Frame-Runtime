@@ -611,6 +611,12 @@ TEST_CASE("pupil guard: eyes that rest lower, look down or rest with a squint st
             CHECK(run.held_end == 0);
             CHECK(run.at(15.9) == doctest::Approx(0.5).epsilon(0.05));
         }
+        SUBCASE("eyes wide (1.5) for 20 s do not raise the gate above relaxed") {
+            auto wide = [](double t) { return EyeMoment{4.0, t >= 1 && t < 21 ? 1.5 : 1.0, 0.0}; };
+            const auto run = run_pupil(hz, true, wide, 23);
+            CHECK(run.held_end == 0);   // Live again within 2 s of relaxing.
+            CHECK(run.min_between(0, 23) > 0.42);
+        }
         SUBCASE("at the start, before a relaxed level exists, an eye resting at 0.70 gets a value") {
             const auto run = run_pupil(hz, true, day(0.70, 0.0), 4, {4.0, 0.70, 0.0}, 0.0);
             CHECK(run.live > 0);

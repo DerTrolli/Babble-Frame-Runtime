@@ -25,7 +25,10 @@ dilation (the pupils snapped to tiny in VRChat). The fork's pupil tracker trusts
 open and the squint is low. With `pupil_gate_relative` (on), both gates follow this eye's own levels over the last
 60 s: open means at least 0.72 of its relaxed openness (the 80th percentile, entering again at 0.80 of it), and
 squinting means 0.4 above its resting squint (the 20th percentile), so an eye that rests low still gets a live pupil.
-Until 3 s of samples exist, an eye counts as open from 0.5. A pupil held for over 10 s is logged. The shown size
+Until 3 s of samples exist, an eye counts as open from 0.5. The relaxed level is capped at 1.0, so wide eyes
+(openness above 1 is Widen) don't raise the gate. A pupil held for over 10 s is logged (`pupil of view N held`).
+Known limit: a squint held for most of a minute becomes the new relaxed level, so after about 48 s the pupil shows
+the covered (smaller) size again. The shown size
 follows samples that stayed trusted for `pupil_lookback_s` (0.4 s); the last 0.4 s are dropped when the trust ends, so
 the start of a squint never reaches the display or the 60 s baseline. After a hold the size returns at 0.3 times the
 normal rate for 0.6 s (`pupil_recover_rate`, `pupil_recover_s`). `pupil_gain` is 1.25 instead of 2.0, so a pupil 40%
