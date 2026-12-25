@@ -28,7 +28,10 @@ squinting means 0.4 above its resting squint (the 20th percentile), so an eye th
 Until 3 s of samples exist, an eye counts as open from 0.5. The relaxed level is capped at 1.0, so wide eyes
 (openness above 1 is Widen) don't raise the gate. A pupil held for over 10 s is logged (`pupil of view N held`).
 Known limit: a squint held for most of a minute becomes the new relaxed level, so after about 48 s the pupil shows
-the covered (smaller) size again. The shown size
+the covered (smaller) size again.
+
+Checked on a Steam Frame on 2026-12-25 (build dev eb461de, with the live request): steady 15 eye frames per second
+while worn, no errors and no held-pupil warnings. How the pupils look during a squint is not confirmed yet. The shown size
 follows samples that stayed trusted for `pupil_lookback_s` (0.4 s); the last 0.4 s are dropped when the trust ends, so
 the start of a squint never reaches the display or the 60 s baseline. After a hold the size returns at 0.3 times the
 normal rate for 0.6 s (`pupil_recover_rate`, `pupil_recover_s`). `pupil_gain` is 1.25 instead of 2.0, so a pupil 40%
@@ -45,3 +48,7 @@ The capture socket (protocol 2, unchanged) answers a read-only `{"op":"live"}` a
 null; `age_ms` is the age of the newest eye value. "left" and "right" follow the Left/Right output signals (the
 wearer's eyes unless `babble_swap` is set). Unknown request fields are ignored. It only reads the expression state:
 it changes no settings, no recording and nothing in the eye pipeline. Code: `runtime/src/capture/live_values.*`.
+
+Note for clients: in `hello` and `status`, an eye source's `streaming` is also true while the source is still
+Searching (for example while the headset sensor is covered). Check for `state` "Streaming" to know that pictures
+really arrive.
