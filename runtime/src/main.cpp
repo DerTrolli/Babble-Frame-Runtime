@@ -2,6 +2,7 @@
 
 #include "babble_version.h"
 #include "calib/calibration_runner.h"
+#include "capture/live_values.h"
 #include "model/steamvr_gaze.h"
 #include "camera/tracking_source.h"
 #include "camera/usb/babble_usb_source.h"
@@ -1034,6 +1035,7 @@ int main(int argc, char **argv) {
                     {"profile", BABBLE_PROFILE_NAME},
                     {"recording", recorder && recorder->available()},
                     {"upload", uploader.available()},
+                    {"features", json::array({"live"})},
                     {"sources", {{"eye", eye}, {"mouth", mouth}}}};
     };
     capture_backend.on_start = [&](const json &req) {
@@ -1131,6 +1133,13 @@ int main(int argc, char **argv) {
         return s;
     };
     capture_backend.on_status = capture_status;
+    // The read-only eye values for the app's step checks. It only reads the expression state.
+    capture::LiveValues live_values(state);
+    capture_backend.on_live = [&](const json &) {
+        capture::Result r;
+        r.data = live_values.read(mono_ns());
+        return r;
+    };
     capture_backend.on_upload = [&](const std::string &session) { return uploader.queue(session); };
     // The installer gets the optional capture app from its GitHub releases.
     const json app_cfg = capture_cfg.value("app", json::object());

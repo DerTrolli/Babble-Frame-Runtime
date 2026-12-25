@@ -94,6 +94,8 @@ bool BabbleEye::init() {
     }
     mm_ids_[0] = deps_.state.add_signal("_LeftEyePupilMm");
     mm_ids_[1] = deps_.state.add_signal("_RightEyePupilMm");
+    live_ids_[0] = deps_.state.add_signal("_LeftEyePupilLive");
+    live_ids_[1] = deps_.state.add_signal("_RightEyePupilLive");
 
     flip_.resize(400 * 400);
     LOG.info("pipeline %s: eye kit, lid + pupil centre (%u px)%s%s and pupil mm from a %u px crop (%u px), %s, on %s, "
@@ -381,6 +383,7 @@ void BabbleEye::process(const StereoFrame &sf) {
         for (int e = 0; e < 2; e++)
             widen[e] = std::clamp((*head_widen)[e] / widen_gain_eye_[e], 0.0, 1.0);
     std::optional<double> shown_mm[2];
+    bool pupil_live[2] = {false, false};
     for (int e = 0; e < 2; e++) {
         // The tracker gates the pupil on the calibrated openness and holds a recent value through blinks.
         // A squint covers part of the pupil, so the tracker holds the size from before it.
@@ -397,6 +400,7 @@ void BabbleEye::process(const StereoFrame &sf) {
         }
         dil[e] = eye::dilation(r, pupil_gain_);
         shown_mm[e] = r.px;
+        pupil_live[e] = r.live;
     }
     if (combine_squint_.load(std::memory_order_relaxed))
         squint[0] = squint[1] = (squint[0] + squint[1]) / 2;
@@ -435,6 +439,8 @@ void BabbleEye::process(const StereoFrame &sf) {
         updates.emplace_back(mm_ids_[0], Signal{float(*shown_mm[left]), 1.0f, sf.capture_ns});
     if (shown_mm[right])
         updates.emplace_back(mm_ids_[1], Signal{float(*shown_mm[right]), 1.0f, sf.capture_ns});
+    updates.emplace_back(live_ids_[0], Signal{pupil_live[left] ? 1.0f : 0.0f, 1.0f, sf.capture_ns});
+    updates.emplace_back(live_ids_[1], Signal{pupil_live[right] ? 1.0f : 0.0f, 1.0f, sf.capture_ns});
     if (use_calib_ && baseline_calib_) {
         for (int k = 0; k < 2; k++) {
             const auto &c = openness_[k == 0 ? left : right];

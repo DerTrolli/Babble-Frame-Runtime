@@ -37,6 +37,7 @@ private:
     double squint_gain_ = 1.0;  // Squint is the eye kit EyeSquint head / this gain, if the kit has the head.
     std::array<eye::WindowMin, 2> squint_min_{};   // These drop the short Squint spike of a blink.
     LatencyStat pupil_preprocess_, pupil_inference_;   // These are the stage 2 parts of the eye kit.
+    std::array<SignalId, 2> live_ids_{};               // 1 while the pupil is live, 0 while it is held.
     std::array<SignalId, 2> mm_ids_{};                 // These debug signals are the shown pupil diameter in mm.
     std::vector<uint8_t> flip_;
 

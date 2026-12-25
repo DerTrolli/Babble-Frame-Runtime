@@ -78,6 +78,7 @@ add_library(babble_core STATIC
     src/platform/process.cpp
     src/platform/curl.cpp
     src/capture/capture_protocol.cpp
+    src/capture/live_values.cpp
     src/capture/capture_server.cpp
     src/capture/github_release.cpp
     src/capture/app_installer.cpp
@@ -195,6 +196,7 @@ if(BABBLE_TESTS)
         tests/test_record_sink.cpp
         tests/test_process.cpp
         tests/test_capture_protocol.cpp
+        tests/test_capture_live.cpp
         tests/test_sha256.cpp
         tests/test_capture_apps.cpp
         tests/test_runtime_updater.cpp

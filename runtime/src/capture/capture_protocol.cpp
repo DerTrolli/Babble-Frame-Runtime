@@ -87,6 +87,10 @@ Connection::Output Connection::handle_line(const std::string &line, Backend &bac
         json s = backend.status();
         s["op"] = "status";
         reply(std::move(s));
+    } else if (op == "live") {   // Read-only; other fields are ignored, so later options don't break old runtimes.
+        if (req.contains("preview") && !req["preview"].is_boolean())
+            return fail("bad_request", "live: preview is true or false"), out;
+        from(backend.live(req), {{"op", "live"}});
     } else if (op == "upload") {
         if (!req.contains("session") || !req["session"].is_string())
             return fail("bad_request", "upload needs a session id"), out;

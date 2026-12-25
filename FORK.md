@@ -35,3 +35,13 @@ normal rate for 0.6 s (`pupil_recover_rate`, `pupil_recover_s`). `pupil_gain` is
 below the baseline (not 25%) gives the smallest value. The cost is about 0.4 s more delay on real pupil changes.
 Setting `pupil_lookback_s` 0, `pupil_squint_gate` 2, `pupil_gate` 0.4, `pupil_gate_hys` 0.1, `pupil_hold_s` 0.1 and
 `pupil_gain` 2.0, with `pupil_gate_relative` off, gives upstream's behaviour back. The thresholds are first guesses until measured on a wearer.
+
+## Live eye values for the capture app
+
+The capture socket (protocol 2, unchanged) answers a read-only `{"op":"live"}` after `hello`, which lists
+`"features":["live"]`. The reply is `{"op":"live","t_ns":…,"age_ms":…,"left":{…},"right":{…}}`; each eye has `lid`,
+`lid_raw`, `widen`, `squint`, `pupil_mm`, `pupil_live` (true while the pupil is live, false while it is held) and
+`gaze_yaw_deg`/`gaze_pitch_deg` (right and up positive). A value older than 0.5 s, or one that doesn't exist, is
+null; `age_ms` is the age of the newest eye value. "left" and "right" follow the Left/Right output signals (the
+wearer's eyes unless `babble_swap` is set). Unknown request fields are ignored. It only reads the expression state:
+it changes no settings, no recording and nothing in the eye pipeline. Code: `runtime/src/capture/live_values.*`.

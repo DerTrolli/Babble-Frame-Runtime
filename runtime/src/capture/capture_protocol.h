@@ -44,6 +44,11 @@ public:
     virtual Result stop(const std::string &reason) = 0;
     virtual nlohmann::json status() = 0;
     virtual Result queue_upload(const std::string &session) = 0;
+    // The read-only "live" request: the current eye values. It must not change anything.
+    virtual Result live(const nlohmann::json &request) {
+        (void)request;
+        return Result::fail("unavailable", "live values aren't available in this runtime");
+    }
 };
 
 // A Backend made of functions, so that main can give it lambdas.
@@ -54,6 +59,7 @@ struct FnBackend : Backend {
     std::function<Result(const std::string &)> on_stop;
     std::function<nlohmann::json()> on_status;
     std::function<Result(const std::string &)> on_upload;
+    std::function<Result(const nlohmann::json &)> on_live;   // Optional.
 
     nlohmann::json hello_info() override { return on_hello(); }
     Result start(const nlohmann::json &r) override { return on_start(r); }
@@ -61,6 +67,7 @@ struct FnBackend : Backend {
     Result stop(const std::string &reason) override { return on_stop(reason); }
     nlohmann::json status() override { return on_status(); }
     Result queue_upload(const std::string &s) override { return on_upload(s); }
+    Result live(const nlohmann::json &r) override { return on_live ? on_live(r) : Backend::live(r); }
 };
 
 // The protocol state of one client connection, without socket I/O so that tests can use it directly.
