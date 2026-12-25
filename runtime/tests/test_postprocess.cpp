@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cmath>
+#include <functional>
 #include <fstream>
 
 using namespace babble;
@@ -450,4 +451,124 @@ TEST_CASE("openness ceiling never exceeds the model's saturation, per eye") {
     // A neutral at saturation still gets a small span, so there is never a division by about 0.
     auto c = seeded(0.99);
     CHECK(c.ceiling() >= 1.02);
+}
+
+namespace {
+
+// The wearer at one moment: the true pupil (mm), the calibrated openness and the squint.
+struct EyeMoment {
+    double pupil, open, squint;
+};
+
+// A pupil that a lid or a squint covers reads smaller. This is an assumed model (not yet measured on a wearer):
+// full size above 80% open, then smaller, to 64% of the size at half open.
+double measured(const EyeMoment &m) { return m.pupil * (m.open >= 0.8 ? 1.0 : std::max(0.1, 1.0 - (0.8 - m.open) * 1.2)); }
+
+struct PupilRun {
+    std::vector<std::pair<double, double>> dil;   // (time, dilation)
+    double base = 0;
+    double min_between(double a, double b) const {
+        double m = 1;
+        for (auto [t, v] : dil)
+            if (t >= a && t <= b)
+                m = std::min(m, v);
+        return m;
+    }
+    double at(double t) const {
+        for (auto [ti, v] : dil)
+            if (ti >= t)
+                return v;
+        return dil.back().second;
+    }
+};
+
+// Runs the tracker as babble_eye does: the defaults of defaults.json with the guard, or the old settings without.
+// 60 s of open eyes first, so that the baseline exists, then the profile from t = 0.
+PupilRun run_pupil(double hz, bool guard, const std::function<EyeMoment(double)> &profile, double seconds) {
+    const eye::RateScale r{90, hz};
+    const double gate = guard ? 0.72 : 0.4, hys = guard ? 0.08 : 0.1, hold_s = guard ? 0.2 : 0.1;
+    const double gain = guard ? 1.25 : 2.0;
+    eye::PupilTracker t(gate, hys, int(r.count(hold_s * 90)), eye::kPupilOneEuroMm, 0.06, 1, 1);
+    if (guard) {
+        eye::PupilTracker::Guard g;
+        g.lookback_s = 0.4;
+        g.squint_gate = 0.4;
+        g.recover_s = 0.6;
+        g.recover_rate = 0.3;
+        t.set_guard(g);
+    }
+    t.set_base_window(r.count(60 * 90), r.count(2 * 90));
+    const double dt = 1.0 / hz;
+    PupilRun out;
+    for (double s = -60; s < seconds; s += dt) {
+        const EyeMoment m = s < 0 ? EyeMoment{4.0, 1.0, 0.0} : profile(s);
+        auto res = t.update(m.open, measured(m), r.k(), dt, m.squint);
+        if (s >= 0) {
+            auto d = eye::dilation(res, gain);
+            REQUIRE(d);
+            out.dil.emplace_back(s, *d);
+        }
+    }
+    out.base = t.base().value_or(0);
+    return out;
+}
+
+// Openness that goes from 1 to `low` in `down` s at `at`, stays for `hold` s, and opens again in `up` s. A squint
+// rises with it to 0.7 when low is above 0.3 (a squint, not a blink).
+std::function<EyeMoment(double)> squint_profile(double at, double down, double hold, double up, double low) {
+    return [=](double t) {
+        double o = 1;
+        if (t >= at && t < at + down)
+            o = 1 - (1 - low) * (t - at) / down;
+        else if (t >= at + down && t < at + down + hold)
+            o = low;
+        else if (t >= at + down + hold && t < at + down + hold + up)
+            o = low + (1 - low) * (t - at - down - hold) / up;
+        const double sq = low > 0.3 ? 0.7 * (1 - o) / (1 - low) : 0.0;
+        return EyeMoment{4.0, o, sq};
+    };
+}
+
+}
+
+TEST_CASE("pupil guard: squints and blinks no longer shrink the pupils, and real changes still show") {
+    for (double hz : {15.0, 90.0}) {
+        CAPTURE(hz);
+        SUBCASE("the old settings reproduce the bug") {
+            const auto run = run_pupil(hz, false, squint_profile(1, 1.0, 2, 1.0, 0.5), 6);
+            CHECK(run.min_between(0, 6) < 0.15);   // The pupils went to almost the smallest value.
+        }
+        SUBCASE("slow squint") {
+            const auto run = run_pupil(hz, true, squint_profile(1, 1.0, 2, 1.0, 0.5), 8);
+            CHECK(run.min_between(0, 8) > 0.42);
+            CHECK(run.at(7.9) == doctest::Approx(0.5).epsilon(0.05));
+        }
+        SUBCASE("fast squint") {
+            const auto run = run_pupil(hz, true, squint_profile(1, 0.1, 1, 0.1, 0.5), 5);
+            CHECK(run.min_between(0, 5) > 0.42);
+        }
+        SUBCASE("a slow squint to only 70% open is caught by the squint value") {
+            const auto run = run_pupil(hz, true, squint_profile(1, 1.0, 2, 1.0, 0.7), 8);
+            CHECK(run.min_between(0, 8) > 0.42);
+        }
+        SUBCASE("blinks") {
+            auto blinks = [](double t) {
+                const double p = std::fmod(t, 3.0);   // A 150 ms blink every 3 s.
+                const double o = p < 0.075 ? 1 - p / 0.075 * 0.95 : p < 0.15 ? 0.05 + (p - 0.075) / 0.075 * 0.95 : 1;
+                return EyeMoment{4.0, o, 0.0};
+            };
+            const auto run = run_pupil(hz, true, blinks, 12);
+            CHECK(run.min_between(0, 12) > 0.45);
+        }
+        SUBCASE("a long squint keeps the size and the baseline") {
+            const auto run = run_pupil(hz, true, squint_profile(1, 0.5, 30, 0.5, 0.5), 35);
+            CHECK(run.min_between(0, 35) > 0.42);
+            CHECK(run.base == doctest::Approx(4.0).epsilon(0.02));
+        }
+        SUBCASE("a real light change with open eyes still shows within about 2 s") {
+            auto light = [](double t) { return EyeMoment{t < 1 ? 4.0 : t < 2 ? 4.0 - 1.5 * (t - 1) : 2.5, 1.0, 0.0}; };
+            const auto run = run_pupil(hz, true, light, 6);
+            CHECK(run.at(4.0) < 0.2);
+        }
+    }
 }

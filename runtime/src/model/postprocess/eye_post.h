@@ -149,9 +149,24 @@ public:
     PupilTracker(double gate, double hys, int hold, std::optional<OneEuroParams> filter, double rate,
                  size_t base_window, size_t base_min);
 
+    // The squint guard (all off by default, which is the reference behaviour). A squint or a closing lid covers part of
+    // the pupil, which then reads too small; in VRChat the pupils snapped to tiny. With the guard on:
+    // - a sample is trusted only while the squint is below squint_gate (and the openness above the gate);
+    // - the shown size follows trusted samples that are lookback_s old, and the samples of the last lookback_s are
+    //   dropped when the trust ends, so the start of a squint never reaches the display or the baseline;
+    // - after a hold, the shown size returns at recover_rate times the normal rate for recover_s.
+    struct Guard {
+        double lookback_s = 0;
+        double squint_gate = 2.0;   // Above 1 means off.
+        double squint_hys = 0.05;
+        double recover_s = 0;
+        double recover_rate = 1.0;
+    };
+    void set_guard(const Guard &g) { guard_ = g; }
+
     // Set d (the pupil diameter, in mm from the eye kit) to nullopt if no new pupil output arrived after the last
-    // update. Result::px and the rate are in the units of d.
-    Result update(double openness, std::optional<double> d, double k = 1.0, double dt_s = 0.0);
+    // update. Result::px and the rate are in the units of d. squint is 0..1 (0 without a squint head).
+    Result update(double openness, std::optional<double> d, double k = 1.0, double dt_s = 0.0, double squint = 0.0);
     void set_hold(int hold) { hold_ = hold; }   // The blink hold is in updates.
     // Set the baseline window and the minimum samples for the first baseline, and keep the samples.
     void set_base_window(size_t window, size_t min);
@@ -168,6 +183,11 @@ private:
     std::deque<double> base_buf_;         // The maximum length is base_window.
     size_t base_window_, base_min_;
     std::optional<double> target_, disp_, base_;
+    Guard guard_;
+    double t_ = 0, recover_until_ = -1;
+    bool squint_ok_ = true;
+    std::deque<std::pair<double, double>> pending_;   // Trusted samples younger than lookback_s: (time, diameter).
+    void add_trusted(double px);
 };
 
 // Get the dilation in the range 0..1, with 0.5 at the baseline, or nullopt if no baseline exists.

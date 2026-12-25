@@ -116,6 +116,7 @@ void BabbleEye::start_session() {
         trackers_.emplace_back(cfg_.value("pupil_gate", 0.4), cfg_.value("pupil_gate_hys", 0.1),
                                int(tuned_.count(cfg_.value("pupil_hold_s", 0.1) * tuned_.ref_hz)),
                                pupil_filter_, cfg_.value("pupil_rate_mm", 0.06), 1, 1);
+        trackers_.back().set_guard(pupil_guard());
         lid_euro_[e].reset();
         if (lid_filter_)
             lid_euro_[e].emplace(1, *lid_filter_);
@@ -157,6 +158,16 @@ void BabbleEye::seed_lids() {
                      name_.c_str(), lid_cal_.source.c_str());
         }
     }
+}
+
+// The squint guard of the pupil trackers, from the settings.
+eye::PupilTracker::Guard BabbleEye::pupil_guard() const {
+    eye::PupilTracker::Guard g;
+    g.lookback_s = std::max(0.0, cfg_.value("pupil_lookback_s", 0.0));
+    g.squint_gate = cfg_.value("pupil_squint_gate", 2.0);
+    g.recover_s = std::max(0.0, cfg_.value("pupil_recover_s", 0.0));
+    g.recover_rate = std::clamp(cfg_.value("pupil_recover_rate", 1.0), 0.05, 1.0);
+    return g;
 }
 
 // Set the pupil baseline window and the minimum samples for the first baseline, in pupil samples.
@@ -370,7 +381,8 @@ void BabbleEye::process(const StereoFrame &sf) {
     std::optional<double> shown_mm[2];
     for (int e = 0; e < 2; e++) {
         // The tracker gates the pupil on the calibrated openness and holds a recent value through blinks.
-        auto r = trackers_[e].update(o[e], pupil[e], tuned_.k(), dt);
+        // A squint covers part of the pupil, so the tracker holds the size from before it.
+        auto r = trackers_[e].update(o[e], pupil[e], tuned_.k(), dt, squint[e]);
         dil[e] = eye::dilation(r, pupil_gain_);
         shown_mm[e] = r.px;
     }

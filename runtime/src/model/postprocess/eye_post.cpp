@@ -212,30 +212,54 @@ void PupilTracker::set_base_window(size_t window, size_t min) {
         base_buf_.pop_front();
 }
 
-PupilTracker::Result PupilTracker::update(double openness, std::optional<double> d, double k, double dt_s) {
+// A trusted sample goes into the recent values, the baseline and the shown target.
+void PupilTracker::add_trusted(double px) {
+    recent_.push_back(px);
+    if (recent_.size() > 8)
+        recent_.pop_front();
+    base_buf_.push_back(px);
+    if (base_buf_.size() > base_window_)
+        base_buf_.pop_front();
+    target_ = px;
+    if (base_buf_.size() >= base_min_ && (base_buf_.size() % 10 == 0 || !base_))
+        base_ = median(std::vector<double>(base_buf_.begin(), base_buf_.end()));
+}
+
+PupilTracker::Result PupilTracker::update(double openness, std::optional<double> d, double k, double dt_s,
+                                          double squint) {
+    t_ += std::max(0.0, dt_s);
     if (open_ && openness < gate_)
         open_ = false;
     else if (!open_ && openness >= gate_ + hys_)
         open_ = true;
-    since_ = open_ ? since_ + 1 : 0;
-    const bool live = open_ && since_ > hold_;
+    if (squint_ok_ && squint >= guard_.squint_gate)
+        squint_ok_ = false;
+    else if (!squint_ok_ && squint < guard_.squint_gate - guard_.squint_hys)
+        squint_ok_ = true;
+    const bool trusted = open_ && squint_ok_;
+    since_ = trusted ? since_ + 1 : 0;
+    const bool live = trusted && since_ > hold_;
+    const bool delayed = guard_.lookback_s > 0;
     if (live) {
+        if (held_n_ > 0 && guard_.recover_s > 0)
+            recover_until_ = t_ + guard_.recover_s;   // Coming back from a hold: return slowly.
         held_n_ = 0;
         if (d) {
-            const double px = *d;
-            recent_.push_back(px);
-            if (recent_.size() > 8)
-                recent_.pop_front();
-            base_buf_.push_back(px);
-            if (base_buf_.size() > base_window_)
-                base_buf_.pop_front();
-            target_ = px;
-            if (base_buf_.size() >= base_min_ && (base_buf_.size() % 10 == 0 || !base_))
-                base_ = median(std::vector<double>(base_buf_.begin(), base_buf_.end()));
+            if (delayed)
+                pending_.emplace_back(t_, *d);
+            else
+                add_trusted(*d);
         }
-    } else {   // Hold a recent value while the lid is shut.
+        // Samples that stayed trusted for lookback_s were not the start of a squint or a blink.
+        while (!pending_.empty() && pending_.front().first <= t_ - guard_.lookback_s) {
+            add_trusted(pending_.front().second);
+            pending_.pop_front();
+        }
+    } else {   // Hold a recent value while the lid is shut or the eye squints.
+        if (delayed)
+            pending_.clear();   // The lid or the squint was already moving: these may show a covered pupil.
         if (held_n_ == 0 && !recent_.empty())
-            target_ = median(std::vector<double>(recent_.begin(), recent_.end()));
+            target_ = delayed ? recent_.back() : median(std::vector<double>(recent_.begin(), recent_.end()));
         held_n_++;
     }
     if (!target_)
@@ -244,7 +268,9 @@ PupilTracker::Result PupilTracker::update(double openness, std::optional<double>
     const double want = filter_ ? filter_->apply(*target_, dt_s) : *target_;
     if (!disp_)
         disp_ = want;
-    const double rate = k == 1.0 ? rate_ : rate_ * k;
+    double rate = k == 1.0 ? rate_ : rate_ * k;
+    if (t_ < recover_until_)
+        rate *= guard_.recover_rate;
     *disp_ += std::max(-rate, std::min(rate, want - *disp_));
     Result r;
     r.px = disp_;
