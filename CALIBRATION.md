@@ -10,6 +10,7 @@ Calibration. Nothing changes until you run a calibration, and each one has an on
 > stale. One run on 2026-12-22 measured the gaze about 8° off and, while it was on, pushed the gaze sent to VRChat
 > about 8° to the left. A saved `pipelines.gaze.calibration` is still read, so old settings load, but it is ignored
 > (`gaze::kCalibrationApplies` in `runtime/src/model/steamvr_gaze.h`). The text below describes the dormant code.
+> Checked on a Steam Frame on 2026-12-25 (build dev 974b619): no gaze correction applied, eyelid calibration loaded.
 
 Babble's gaze comes from the headset's own eye tracker, which SteamVR calibrates by itself. On some faces it is a
 few degrees off, and often more up and down than sideways. Upstream only has one yaw/pitch/roll offset for both
