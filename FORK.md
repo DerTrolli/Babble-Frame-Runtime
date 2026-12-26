@@ -33,17 +33,28 @@ and otherwise holds the last trusted size.
   the guard uses the average of both eyes' squint, because a squint on one side covers the other pupil too while
   that eye's own squint value can stay low. The squint sent to VRChat is unchanged.
 - **Gaze:** the pupil of an eye that looks far outward, or down, is hidden or covered in the camera picture while its
-  lid and squint look normal. Relative to the eye's own centre (the median of its gaze over `pupil_gaze_centre_s`
-  60 s while open, at most 12 degrees off straight ahead), the pupil is held when the eye looks outward more than
+  lid and squint look normal. Relative to the eye's own centre, the pupil is held when the eye looks outward more than
   16 degrees (`pupil_gaze_out_deg`), down more than 25 with less than 10 sideways (`pupil_gaze_down_deg`,
   `pupil_gaze_down_max_yaw`), or outward more than 9 and down more than 20 (`pupil_gaze_out_down_yaw`,
   `pupil_gaze_out_down_deg`); it is released 2 degrees inside the gates (`pupil_gaze_hys_deg`). The gaze comes from
   the gaze pipeline; without a fresh gaze, or before 5 s of centre samples, the gaze gates are off. 0 turns a gate off.
+  The centre's yaw is the median of the eye's gaze over `pupil_gaze_centre_s` (60 s) while open and not squinting, at
+  most 12 degrees off straight ahead. Its pitch is SteamVR's straight ahead (`pupil_gaze_pitch_centre_max_deg` 0):
+  in the recordings the wearer looked down for long stretches, which pulled a learned pitch centre 8 to 12 degrees
+  down, so the down gate missed most covered pupils (35 of 48 eye-holds caught instead of 44).
 - **Hold and return:** the shown size follows samples that stayed trusted for `pupil_lookback_s` (0.4 s); the last
   0.4 s are dropped when the trust ends, so the start of a squint never reaches the display or the 60 s baseline.
   After a hold the size returns at 0.3 times the normal rate for 0.6 s (`pupil_recover_rate`, `pupil_recover_s`).
   `pupil_gain` is 1.25 instead of 2.0, so a pupil 40% below the baseline (not 25%) gives the smallest value. The cost
   is about 0.4 s more delay on real pupil changes. A pupil held for over 10 s is logged (`pupil of view N held`).
+
+The gate values are provisional (one wearer, one evening). Replayed with the openness the runtime really saw (the
+calibrated, filtered lid stored in the recordings) instead of the raw lid, lid gate 0.82 gave 16.7/16.2/24.8% wrong
+frames (raw lid: 20.0/18.7/23.0%); gates from 0.72 to 0.90 differ by about as much as the three wears do, so 0.82
+stays. Replayed with SteamVR's gaze on every frame, the learned yaw centre stayed within 7.4 degrees of the centre
+measured on the dots (median 1 to 3), and the gaze gates caught the same 44 of 48 covered eye-holds with 4 false
+holds as with the measured centre. Looking down more than 25 degrees then holds the pupil in 14 to 25% of these
+recordings' frames; whether those pupils were really covered has not been checked frame by frame.
 
 Known limits: a squint held for most of a minute becomes the new relaxed level, so the pupil then shows the covered
 size again; the gaze centre assumes the wearer mostly looks ahead. The thresholds come from one wearer's recordings

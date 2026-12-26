@@ -729,3 +729,22 @@ TEST_CASE("pupil gaze centre: blinks and squints don't move it, long side glance
         t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{25.0, -4.0});
     CHECK(t.gaze_centre()->first == doctest::Approx(12.0));
 }
+
+TEST_CASE("pupil gaze centre: a pitch clamp of 0 keeps the pitch centre at straight ahead, the yaw is still learned") {
+    const double dt = 1.0 / 15, k = 6;
+    eye::PupilTracker t(0.82, 0.08, 3, eye::kPupilOneEuroMm, 0.06, 1, 1);
+    eye::PupilTracker::Guard g;
+    g.relative = true;
+    g.gaze_down_deg = 25;
+    g.centre_max_pitch_deg = 0;
+    t.set_guard(g);
+    // A wearer who mostly looks 10 degrees down: the pitch centre stays 0, so a look 27 degrees down is held.
+    for (int i = 0; i < 15 * 30; i++)
+        t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0, -10.0});
+    REQUIRE(t.gaze_centre());
+    CHECK(t.gaze_centre()->first == doctest::Approx(3.0));
+    CHECK(t.gaze_centre()->second == doctest::Approx(0.0));
+    for (int i = 0; i < 15; i++)
+        t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0, -27.0});
+    CHECK(t.gaze_held());
+}

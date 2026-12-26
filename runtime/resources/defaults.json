@@ -180,6 +180,7 @@
       "pupil_gaze_out_down_deg": 20,
       "pupil_gaze_hys_deg": 2,
       "pupil_gaze_centre_s": 60,
+      "pupil_gaze_pitch_centre_max_deg": 0,
       "pupil_rate_mm": 0.06,
       "pupil_base_s": 60,
       "one_euro": { "min_cutoff": 1.0, "beta": 5.0, "d_cutoff": 3.0 },

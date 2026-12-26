@@ -218,6 +218,9 @@ eye::PupilTracker::Guard BabbleEye::pupil_guard() const {
     g.gaze_out_down_deg = std::max(0.0, cfg_.value("pupil_gaze_out_down_deg", 0.0));
     g.gaze_hys_deg = std::max(0.0, cfg_.value("pupil_gaze_hys_deg", 2.0));
     g.centre_window_s = std::max(5.0, cfg_.value("pupil_gaze_centre_s", 60.0));
+    // The yaw centre is learned; the pitch centre is clamped to this (0 = SteamVR's straight ahead), because many
+    // wearers look down for long stretches, which pulled a learned pitch centre 8 to 12 degrees down.
+    g.centre_max_pitch_deg = std::clamp(cfg_.value("pupil_gaze_pitch_centre_max_deg", 0.0), 0.0, 12.0);
     return g;
 }
 

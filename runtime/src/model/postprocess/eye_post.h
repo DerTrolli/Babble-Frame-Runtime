@@ -176,8 +176,9 @@ public:
         double gaze_out_down_yaw = 0, gaze_out_down_deg = 0;   // Outward by more than the first and down the second.
         double gaze_hys_deg = 2;                          // A gaze hold ends this far inside the gates.
         // The eye's own centre is the median of its gaze over centre_window_s while the eye is open, at most
-        // centre_max_deg from straight ahead; until centre_min_s of samples exist, the gaze gates are off.
-        double centre_window_s = 60, centre_min_s = 5, centre_max_deg = 12;
+        // centre_max_deg (yaw) and centre_max_pitch_deg (pitch) from straight ahead; until centre_min_s of samples
+        // exist, the gaze gates are off.
+        double centre_window_s = 60, centre_min_s = 5, centre_max_deg = 12, centre_max_pitch_deg = 12;
     };
     // True when gaze yaw `out` (positive = outward) and `down` (positive = down), both from the eye's own centre in
     // degrees, fall in a gaze gate; `margin` widens (negative) or narrows (positive) all gates.

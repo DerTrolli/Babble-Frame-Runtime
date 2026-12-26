@@ -279,8 +279,8 @@ void PupilTracker::update_centre(const Gaze &g) {
         y.push_back(v.yaw);
         p.push_back(v.pitch);
     }
-    const double m = guard_.centre_max_deg;
-    centre_ = std::pair<double, double>{std::clamp(median(std::move(y)), -m, m), std::clamp(median(std::move(p)), -m, m)};
+    const double my = guard_.centre_max_deg, mp = guard_.centre_max_pitch_deg;
+    centre_ = std::pair<double, double>{std::clamp(median(std::move(y)), -my, my), std::clamp(median(std::move(p)), -mp, mp)};
 }
 
 PupilTracker::Result PupilTracker::update(double openness, std::optional<double> d, double k, double dt_s,
