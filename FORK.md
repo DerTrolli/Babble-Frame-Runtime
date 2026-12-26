@@ -34,7 +34,7 @@ and otherwise holds the last trusted size.
   that eye's own squint value can stay low. The squint sent to VRChat is unchanged.
 - **Gaze:** the pupil of an eye that looks far outward, or down, is hidden or covered in the camera picture while its
   lid and squint look normal. Relative to the eye's own centre, the pupil is held when the eye looks outward more than
-  16 degrees (`pupil_gaze_out_deg`), down more than 25 with less than 10 sideways (`pupil_gaze_down_deg`,
+  16 degrees (`pupil_gaze_out_deg`), down more than 30 with less than 10 sideways (`pupil_gaze_down_deg`,
   `pupil_gaze_down_max_yaw`), or outward more than 9 and down more than 20 (`pupil_gaze_out_down_yaw`,
   `pupil_gaze_out_down_deg`); it is released 2 degrees inside the gates (`pupil_gaze_hys_deg`). The gaze comes from
   the gaze pipeline; without a fresh gaze, or before 5 s of centre samples, the gaze gates are off. 0 turns a gate off.
@@ -53,8 +53,13 @@ calibrated, filtered lid stored in the recordings) instead of the raw lid, lid g
 frames (raw lid: 20.0/18.7/23.0%); gates from 0.72 to 0.90 differ by about as much as the three wears do, so 0.82
 stays. Replayed with SteamVR's gaze on every frame, the learned yaw centre stayed within 7.4 degrees of the centre
 measured on the dots (median 1 to 3), and the gaze gates caught the same 44 of 48 covered eye-holds with 4 false
-holds as with the measured centre. Looking down more than 25 degrees then holds the pupil in 14 to 25% of these
-recordings' frames; whether those pupils were really covered has not been checked frame by frame.
+holds as with the measured centre, with a down gate of 25 degrees. That gate held the pupil in 14 to 25% of the
+frames, so 120 eye pictures looking down were judged without knowing the angle: between 20 and 30 degrees down the
+pupil was about 70% visible (lashes over its top), below 30 degrees about 40%. Against the same eye looking ahead
+within 5 s, the raw pupil read 0 to 6% small between 25 and 30 degrees down and 20 to 24% small below 30 in two of
+the three wears (in the third it read 16 to 19% small from 20 degrees down already, which no pitch gate fixes). So
+the down gate is 30 degrees; it catches 38 of 48 covered eye-holds with 1 false hold, and misses the straight-down
+dot (about 25 to 29 degrees) in the right eye, where the raw pupil read normal in 4 of 6 holds.
 
 Known limits: a squint held for most of a minute becomes the new relaxed level, so the pupil then shows the covered
 size again; the gaze centre assumes the wearer mostly looks ahead. The thresholds come from one wearer's recordings

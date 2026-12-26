@@ -174,7 +174,7 @@
       "pupil_gate_relative": true,
       "pupil_squint_both": true,
       "pupil_gaze_out_deg": 16,
-      "pupil_gaze_down_deg": 25,
+      "pupil_gaze_down_deg": 30,
       "pupil_gaze_down_max_yaw": 10,
       "pupil_gaze_out_down_yaw": 9,
       "pupil_gaze_out_down_deg": 20,
