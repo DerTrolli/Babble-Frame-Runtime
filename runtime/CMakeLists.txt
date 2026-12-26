@@ -155,6 +155,11 @@ add_executable(model_bench tools/model_bench.cpp)
 target_link_libraries(model_bench PRIVATE babble_core)
 set_target_properties(model_bench PROPERTIES BUILD_RPATH "${THIRD_PARTY}/openvr/lib/linuxarm64")
 
+# This offline tool replays stored eye pictures through the eye kit and prints the raw model outputs as CSV.
+add_executable(eye_kit_replay tools/eye_kit_replay.cpp)
+target_link_libraries(eye_kit_replay PRIVATE babble_core)
+set_target_properties(eye_kit_replay PROPERTIES BUILD_RPATH "${THIRD_PARTY}/openvr/lib/linuxarm64")
+
 # This tool packages a recorded dataset session by hand.
 add_executable(dataset_package tools/dataset_package.cpp)
 target_link_libraries(dataset_package PRIVATE babble_core)
