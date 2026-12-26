@@ -1,0 +1,105 @@
+name: Replay tool check (branch only)
+
+# Builds ONLY the offline tool eye_kit_replay and the eye kit golden test, runs them, and keeps the binary as a normal
+# workflow artifact. It publishes nothing: read-only permissions, no release step, no upload to any release.
+# It starts on a push to the branch below only, never on a pull request, so it cannot start the fork's CI (ci.yml
+# starts on main and on pull requests only, and its publish job stays idle). Must NOT be merged into main.
+
+on:
+  push:
+    branches: [claude/project-thread-z35ezw]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: replay-tool-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    name: eye_kit_replay (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linuxarm64, runner: ubuntu-24.04-arm }
+          - { name: x86-64, runner: ubuntu-24.04 }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          submodules: true
+          lfs: true
+
+      - name: Resolve paths
+        id: paths
+        shell: bash
+        run: |
+          echo "et-prefix=${RUNNER_TEMP}/et-install" >> "$GITHUB_OUTPUT"
+          echo "et-build=${RUNNER_TEMP}/et-build" >> "$GITHUB_OUTPUT"
+          echo "et-venv=${RUNNER_TEMP}/et-venv" >> "$GITHUB_OUTPUT"
+          echo "et-sha=$(git rev-parse HEAD:third_party/executorch)" >> "$GITHUB_OUTPUT"
+
+      # The same cache key as the fork's CI, so that the arm64 job reuses the ExecuTorch build of main.
+      - name: Restore ExecuTorch build
+        id: et-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.paths.outputs.et-prefix }}
+          key: executorch-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.et-sha }}-${{ hashFiles('tools/build_executorch.sh') }}
+
+      - name: Set up build tools
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv
+          python3 -m venv "${{ steps.paths.outputs.et-venv }}"
+          "${{ steps.paths.outputs.et-venv }}/bin/pip" install --upgrade pip
+          "${{ steps.paths.outputs.et-venv }}/bin/pip" install "cmake>=3.24,<4" ninja
+          echo "${{ steps.paths.outputs.et-venv }}/bin" >> "$GITHUB_PATH"
+
+      - name: Install torch for the ExecuTorch kernel code generator
+        if: steps.et-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          pip install pyyaml
+          pip install "torch==2.13.0" --index-url https://download.pytorch.org/whl/cpu \
+            || pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -c "import torch, torchgen; print('torch', torch.__version__)"
+
+      - name: Build ExecuTorch
+        if: steps.et-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          ET_PYTHON: ${{ steps.paths.outputs.et-venv }}/bin/python
+          ET_BUILD_DIR: ${{ steps.paths.outputs.et-build }}
+          CMAKE_GENERATOR: Ninja
+        run: tools/build_executorch.sh "${{ steps.paths.outputs.et-prefix }}"
+
+      - name: Build the tool and the golden test
+        shell: bash
+        run: |
+          cmake -S runtime/tools/replay_ci -B build-replay -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBABBLE_EXECUTORCH_PREFIX=${{ steps.paths.outputs.et-prefix }}
+          cmake --build build-replay --parallel
+
+      - name: Golden test (the fork's own eye kit test)
+        shell: bash
+        run: build-replay/eye_kit_golden_test
+
+      - name: Replay check (golden pictures through the tool, and a made-up picture)
+        shell: bash
+        run: python3 runtime/tools/replay_ci/check_replay.py build-replay/eye_kit_replay runtime/resources/models runtime/tests/data
+
+      - name: Keep the binary as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eye_kit_replay-${{ matrix.name }}
+          path: |
+            build-replay/eye_kit_replay
+            runtime/resources/models/eye_kit_stage1_fp16.pte
+            runtime/resources/models/eye_kit_stage2_fp16.pte
+          retention-days: 7
