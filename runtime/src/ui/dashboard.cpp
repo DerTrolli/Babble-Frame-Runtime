@@ -76,7 +76,8 @@ void Dashboard::set_status(const Status &s) {
         s.log_file != status_.log_file || s.choice_hints != status_.choice_hints || s.capture != status_.capture ||
         s.update != status_.update || s.link.native != status_.link.native || s.link.osc != status_.link.osc ||
         s.link.more != status_.link.more || s.outputs != status_.outputs || s.pc_address != status_.pc_address ||
-        s.output_error != status_.output_error || s.cameras != status_.cameras)
+        s.output_error != status_.output_error || s.cameras != status_.cameras ||
+        s.calibration != status_.calibration)
         dirty_ = true;
     status_ = s;
 }
@@ -390,6 +391,8 @@ void Dashboard::run() {
                 capture_check_request_ = true;
             if (r.capture != DashboardView::ClickResult::CaptureAction::None)
                 capture_request_ = int(r.capture);
+            if (r.calibration != CalibrationAction::None)
+                calibration_request_ = int(r.calibration);
             if (r.update)
                 update_request_ = true;
             std::lock_guard<std::mutex> lock(mutex_);
@@ -437,7 +440,8 @@ void Dashboard::run() {
             const int hover = view_.hit_at(pointer_);
             redraw |= hover != hover_;
             // The armed state of the restart button stops after a time without a click.
-            const bool armed = view_.restart_armed(mono_ns()) || view_.update_armed(mono_ns());
+            const bool armed = view_.restart_armed(mono_ns()) || view_.update_armed(mono_ns()) ||
+                           view_.calibration_reset_armed(mono_ns());
             redraw |= armed != drawn_restart_armed_;
             drawn_restart_armed_ = armed;
             // Draw the eye panel again when a value visibly changed, at a maximum of about 30 times a second.

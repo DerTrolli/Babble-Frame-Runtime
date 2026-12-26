@@ -1,5 +1,6 @@
 #pragma once
 
+#include "calib/eyelid_calibration.h"
 #include "model/eye_kit.h"
 #include "model/pipeline.h"
 #include "model/postprocess/eye_post.h"
@@ -7,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -35,6 +37,7 @@ private:
     double squint_gain_ = 1.0;  // Squint is the eye kit EyeSquint head / this gain, if the kit has the head.
     std::array<eye::WindowMin, 2> squint_min_{};   // These drop the short Squint spike of a blink.
     LatencyStat pupil_preprocess_, pupil_inference_;   // These are the stage 2 parts of the eye kit.
+    std::array<SignalId, 2> live_ids_{};               // 1 while the pupil is live, 0 while it is held.
     std::array<SignalId, 2> mm_ids_{};                 // These debug signals are the shown pupil diameter in mm.
     std::vector<uint8_t> flip_;
 
@@ -53,6 +56,14 @@ private:
     // The pipeline measures the update rate from frame times and tunes the filters for tuned_.hz.
     void retune(double hz);
     void set_pupil_windows();
+    eye::PupilTracker::Guard pupil_guard() const;
+    bool pupil_hold_logged_[2] = {false, false};
+    std::array<std::optional<eye::PupilTracker::Gaze>, 2> read_gaze();
+    size_t gaze_resolved_count_ = 0;
+    bool gaze_ids_ok_ = false;
+    std::array<SignalId, 4> gaze_ids_{};
+    std::array<SignalId, 2> raw_mm_ids_{}, squint_own_ids_{};
+    bool squint_both_ = false;   // The pupil guard gets the average squint of both eyes (defaults.json: on).
     eye::UpdateRate update_rate_{90.0};
     eye::RateScale tuned_;
     uint64_t last_retune_ns_ = 0;
@@ -70,6 +81,18 @@ private:
     std::array<SignalId, 2> squint_ids_{};               // LeftEyeSquint and RightEyeSquint, if the kit has the head.
     SignalId left_raw_id_ = 0, right_raw_id_ = 0;        // These debug signals are not sent.
     std::array<SignalId, 6> cal_ids_{};   // These debug signals show the neutral, wide and closed values of each eye.
+    std::array<SignalId, 2> widen_raw_ids_{};   // The Widen head output before the gain, for the Calibrate page.
+
+    // The guided eyelid calibration from the Calibrate page ("eyelid_calibration"). set_option() stores it and the
+    // pipeline thread applies it at the next session start.
+    std::mutex lid_cal_mutex_;
+    calib::EyelidCalibration lid_cal_;
+    nlohmann::json lid_cal_json_;
+    // The Widen gain of each view, from the calibration, or widen_gain_. Only the pipeline thread uses it.
+    std::array<double, 2> widen_gain_eye_{0.8, 0.8};
+    bool set_lid_calibration(const nlohmann::json &value);   // Returns false for a malformed value.
+    void seed_lids();
+    std::atomic<bool> lid_reseed_pending_{false};
 };
 
 }

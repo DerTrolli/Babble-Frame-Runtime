@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cmath>
+#include <functional>
 #include <fstream>
 
 using namespace babble;
@@ -450,4 +451,300 @@ TEST_CASE("openness ceiling never exceeds the model's saturation, per eye") {
     // A neutral at saturation still gets a small span, so there is never a division by about 0.
     auto c = seeded(0.99);
     CHECK(c.ceiling() >= 1.02);
+}
+
+namespace {
+
+// The wearer at one moment: the true pupil (mm), the calibrated openness and the squint.
+struct EyeMoment {
+    double pupil, open, squint;
+};
+
+// A pupil that a lid or a squint covers reads smaller. This is an assumed model (not yet measured on a wearer):
+// full size above 80% open, then smaller, to 64% of the size at half open.
+double measured(const EyeMoment &m) { return m.pupil * (m.open >= 0.8 ? 1.0 : std::max(0.1, 1.0 - (0.8 - m.open) * 1.2)); }
+
+struct PupilRun {
+    std::vector<std::pair<double, double>> dil;   // (time, dilation)
+    double base = 0, held_end = 0;
+    int live = 0, n = 0;
+    double live_frac() const { return n ? double(live) / n : 0; }
+    double min_between(double a, double b) const {
+        double m = 1;
+        for (auto [t, v] : dil)
+            if (t >= a && t <= b)
+                m = std::min(m, v);
+        return m;
+    }
+    double at(double t) const {
+        for (auto [ti, v] : dil)
+            if (ti >= t)
+                return v;
+        return dil.back().second;
+    }
+};
+
+// Runs the tracker as babble_eye does: the defaults of defaults.json with the guard, or the old settings without.
+// 60 s of open eyes first, so that the baseline exists, then the profile from t = 0.
+PupilRun run_pupil(double hz, bool guard, const std::function<EyeMoment(double)> &profile, double seconds,
+                   EyeMoment warm = {4.0, 1.0, 0.0}, double warm_s = 60) {
+    const eye::RateScale r{90, hz};
+    const double gate = guard ? 0.82 : 0.4, hys = guard ? 0.08 : 0.1, hold_s = guard ? 0.2 : 0.1;
+    const double gain = guard ? 1.25 : 2.0;
+    eye::PupilTracker t(gate, hys, int(r.count(hold_s * 90)), eye::kPupilOneEuroMm, 0.06, 1, 1);
+    if (guard) {
+        eye::PupilTracker::Guard g;
+        g.lookback_s = 0.4;
+        g.squint_gate = 0.4;
+        g.recover_s = 0.6;
+        g.recover_rate = 0.3;
+        g.relative = true;
+        t.set_guard(g);
+    }
+    t.set_base_window(r.count(60 * 90), r.count(2 * 90));
+    const double dt = 1.0 / hz;
+    PupilRun out;
+    for (double s = -warm_s; s < seconds; s += dt) {
+        const EyeMoment m = s < 0 ? warm : profile(s);
+        auto res = t.update(m.open, measured(m), r.k(), dt, m.squint);
+        if (s >= 0) {
+            out.n++;
+            out.live += res.live;
+            if (auto d = eye::dilation(res, gain))
+                out.dil.emplace_back(s, *d);
+        }
+    }
+    out.base = t.base().value_or(0);
+    out.held_end = t.held_s();
+    return out;
+}
+
+// Openness that goes from 1 to `low` in `down` s at `at`, stays for `hold` s, and opens again in `up` s. A squint
+// rises with it to 0.7 when low is above 0.3 (a squint, not a blink).
+std::function<EyeMoment(double)> squint_profile(double at, double down, double hold, double up, double low) {
+    return [=](double t) {
+        double o = 1;
+        if (t >= at && t < at + down)
+            o = 1 - (1 - low) * (t - at) / down;
+        else if (t >= at + down && t < at + down + hold)
+            o = low;
+        else if (t >= at + down + hold && t < at + down + hold + up)
+            o = low + (1 - low) * (t - at - down - hold) / up;
+        const double sq = low > 0.3 ? 0.7 * (1 - o) / (1 - low) : 0.0;
+        return EyeMoment{4.0, o, sq};
+    };
+}
+
+}
+
+TEST_CASE("pupil guard: squints and blinks no longer shrink the pupils, and real changes still show") {
+    for (double hz : {15.0, 90.0}) {
+        CAPTURE(hz);
+        SUBCASE("the old settings reproduce the bug") {
+            const auto run = run_pupil(hz, false, squint_profile(1, 1.0, 2, 1.0, 0.5), 6);
+            CHECK(run.min_between(0, 6) < 0.15);   // The pupils went to almost the smallest value.
+        }
+        SUBCASE("slow squint") {
+            const auto run = run_pupil(hz, true, squint_profile(1, 1.0, 2, 1.0, 0.5), 8);
+            CHECK(run.min_between(0, 8) > 0.42);
+            CHECK(run.at(7.9) == doctest::Approx(0.5).epsilon(0.05));
+        }
+        SUBCASE("fast squint") {
+            const auto run = run_pupil(hz, true, squint_profile(1, 0.1, 1, 0.1, 0.5), 5);
+            CHECK(run.min_between(0, 5) > 0.42);
+        }
+        SUBCASE("a slow squint to only 70% open is caught by the squint value") {
+            const auto run = run_pupil(hz, true, squint_profile(1, 1.0, 2, 1.0, 0.7), 8);
+            CHECK(run.min_between(0, 8) > 0.42);
+        }
+        SUBCASE("blinks") {
+            auto blinks = [](double t) {
+                const double p = std::fmod(t, 3.0);   // A 150 ms blink every 3 s.
+                const double o = p < 0.075 ? 1 - p / 0.075 * 0.95 : p < 0.15 ? 0.05 + (p - 0.075) / 0.075 * 0.95 : 1;
+                return EyeMoment{4.0, o, 0.0};
+            };
+            const auto run = run_pupil(hz, true, blinks, 12);
+            CHECK(run.min_between(0, 12) > 0.45);
+        }
+        SUBCASE("a long squint keeps the size and the baseline") {
+            const auto run = run_pupil(hz, true, squint_profile(1, 0.5, 30, 0.5, 0.5), 35);
+            CHECK(run.min_between(0, 35) > 0.42);
+            CHECK(run.base == doctest::Approx(4.0).epsilon(0.02));
+        }
+        SUBCASE("a real light change with open eyes still shows within about 2 s") {
+            auto light = [](double t) { return EyeMoment{t < 1 ? 4.0 : t < 2 ? 4.0 - 1.5 * (t - 1) : 2.5, 1.0, 0.0}; };
+            const auto run = run_pupil(hz, true, light, 6);
+            CHECK(run.at(4.0) < 0.2);
+        }
+    }
+}
+
+TEST_CASE("pupil guard: eyes that rest lower, look down or rest with a squint still get live pupils") {
+    // Blinks every 4 s, and a real change from 4 to 2.5 mm between 5 and 6 s, around a resting openness and squint.
+    auto day = [](double rest_open, double rest_squint) {
+        return [=](double t) {
+            const double p = std::fmod(t, 4.0);
+            const double o = p < 0.075 ? rest_open * (1 - p / 0.075 * 0.95)
+                             : p < 0.15 ? rest_open * (0.05 + (p - 0.075) / 0.075 * 0.95)
+                                        : rest_open;
+            return EyeMoment{t < 5 ? 4.0 : t < 6 ? 4.0 - 1.5 * (t - 5) : 2.5, o, rest_squint};
+        };
+    };
+    for (double hz : {15.0, 90.0}) {
+        CAPTURE(hz);
+        for (double rest : {0.70, 0.75, 0.78, 0.85}) {
+            CAPTURE(rest);
+            const auto run = run_pupil(hz, true, day(rest, 0.0), 16, {4.0, rest, 0.0});
+            REQUIRE_FALSE(run.dil.empty());
+            CHECK(run.live_frac() > 0.8);
+            CHECK(run.at(10) < 0.2);   // The real change shows.
+        }
+        SUBCASE("resting squint of 0.4") {
+            const auto run = run_pupil(hz, true, day(1.0, 0.4), 16, {4.0, 1.0, 0.4});
+            CHECK(run.live_frac() > 0.8);
+            CHECK(run.at(10) < 0.2);
+        }
+        SUBCASE("looking down for 10 s holds the size, then goes live again") {
+            auto down = [](double t) { return EyeMoment{4.0, t >= 1 && t < 11 ? 0.55 : 1.0, 0.0}; };
+            const auto run = run_pupil(hz, true, down, 16);
+            CHECK(run.min_between(0, 16) > 0.42);
+            CHECK(run.held_end == 0);
+            CHECK(run.at(15.9) == doctest::Approx(0.5).epsilon(0.05));
+        }
+        SUBCASE("eyes wide (1.5) for 20 s do not raise the gate above relaxed") {
+            auto wide = [](double t) { return EyeMoment{4.0, t >= 1 && t < 21 ? 1.5 : 1.0, 0.0}; };
+            const auto run = run_pupil(hz, true, wide, 23);
+            CHECK(run.held_end == 0);   // Live again within 2 s of relaxing.
+            CHECK(run.min_between(0, 23) > 0.42);
+        }
+        SUBCASE("at the start, before a relaxed level exists, an eye resting at 0.70 gets a value") {
+            const auto run = run_pupil(hz, true, day(0.70, 0.0), 4, {4.0, 0.70, 0.0}, 0.0);
+            CHECK(run.live > 0);
+            CHECK(run.held_end == 0);
+        }
+    }
+}
+
+TEST_CASE("pupil gaze gates: outward, down, and outward-and-down, from the eye's own centre") {
+    eye::PupilTracker::Guard g;
+    g.gaze_out_deg = 16;
+    g.gaze_down_deg = 25;
+    g.gaze_down_max_yaw = 10;
+    g.gaze_out_down_yaw = 9;
+    g.gaze_out_down_deg = 20;
+    using T = eye::PupilTracker;
+    CHECK(T::gaze_hides(17, 0, g));
+    CHECK_FALSE(T::gaze_hides(15, 0, g));
+    CHECK_FALSE(T::gaze_hides(-30, 0, g));   // Inward: the pupil stays visible.
+    CHECK(T::gaze_hides(0, 26, g));
+    CHECK(T::gaze_hides(-9, 26, g));
+    CHECK_FALSE(T::gaze_hides(-11, 26, g));  // Down, but turned inward: visible in the recordings.
+    CHECK(T::gaze_hides(10, 21, g));
+    CHECK_FALSE(T::gaze_hides(8, 21, g));
+    CHECK_FALSE(T::gaze_hides(0, 24, g));
+    eye::PupilTracker::Guard off;
+    CHECK_FALSE(T::gaze_hides(40, 40, off));   // All gates off by default.
+}
+
+namespace {
+
+// A tracker with the defaults.json guard, at 15 Hz, both eyes open, a 4 mm pupil.
+eye::PupilTracker gaze_tracker(int outward_sign) {
+    eye::PupilTracker t(0.82, 0.08, 3, eye::kPupilOneEuroMm, 0.06, 1, 1);
+    eye::PupilTracker::Guard g;
+    g.lookback_s = 0.4;
+    g.squint_gate = 0.4;
+    g.recover_s = 0.6;
+    g.recover_rate = 0.3;
+    g.relative = true;
+    g.gaze_out_deg = 16;
+    g.gaze_down_deg = 25;
+    g.gaze_out_down_yaw = 9;
+    g.gaze_out_down_deg = 20;
+    t.set_guard(g);
+    t.set_outward_sign(outward_sign);
+    return t;
+}
+
+}
+
+TEST_CASE("pupil gaze gates in the tracker: learned centre, outward eye only, hysteresis, no gaze means no gate") {
+    const double dt = 1.0 / 15, k = 6;
+    // SteamVR reads a few degrees off straight ahead (about 3 right and 5 down on the recordings).
+    const eye::PupilTracker::Gaze ahead{3.0, -5.0};
+    for (int sign : {1, -1}) {
+        CAPTURE(sign);
+        auto t = gaze_tracker(sign);
+        for (int i = 0; i < 15 * 3; i++) {   // Before 5 s of samples there is no centre, so no gaze gate.
+            t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0 + 20 * sign, -5.0});
+            CHECK_FALSE(t.gaze_held());
+        }
+        auto t2 = gaze_tracker(sign);
+        for (int i = 0; i < 15 * 10; i++)
+            t2.update(1.0, 4.0, k, dt, 0.0, ahead);
+        REQUIRE(t2.gaze_centre());
+        CHECK(t2.gaze_centre()->first == doctest::Approx(3.0));
+        CHECK(t2.gaze_centre()->second == doctest::Approx(-5.0));
+        // 18 degrees outward for this eye: held. The same angle inward: live.
+        auto r = t2.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0 + 18 * sign, -5.0});
+        CHECK(t2.gaze_held());
+        CHECK_FALSE(r.live);
+        // Hysteresis: back to 15 outward stays held (inside 16 by less than 2), 13 releases.
+        t2.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0 + 15 * sign, -5.0});
+        CHECK(t2.gaze_held());
+        t2.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0 + 13 * sign, -5.0});
+        CHECK_FALSE(t2.gaze_held());
+        auto t3 = gaze_tracker(sign);
+        for (int i = 0; i < 15 * 10; i++)
+            t3.update(1.0, 4.0, k, dt, 0.0, ahead);
+        t3.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0 - 18 * sign, -5.0});
+        CHECK_FALSE(t3.gaze_held());   // Inward.
+        t3.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0, -5.0 - 27});
+        CHECK(t3.gaze_held());          // Straight down.
+        t3.update(1.0, 4.0, k, dt, 0.0, std::nullopt);
+        CHECK_FALSE(t3.gaze_held());   // No fresh gaze: the gaze gates say nothing.
+    }
+}
+
+TEST_CASE("pupil gaze centre: blinks and squints don't move it, long side glances move it only slowly, it is clamped") {
+    const double dt = 1.0 / 15, k = 6;
+    auto t = gaze_tracker(1);
+    for (int i = 0; i < 15 * 20; i++)   // 20 s ahead.
+        t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{2.0, -4.0});
+    for (int i = 0; i < 15 * 20; i++)   // 20 s of closed eyes with wild gaze values: not learned.
+        t.update(0.05, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{30.0, -40.0});
+    for (int i = 0; i < 15 * 10; i++)   // 10 s of a strong squint: not learned either.
+        t.update(1.0, 4.0, k, dt, 0.9, eye::PupilTracker::Gaze{30.0, -40.0});
+    REQUIRE(t.gaze_centre());
+    CHECK(t.gaze_centre()->first == doctest::Approx(2.0));
+    CHECK(t.gaze_centre()->second == doctest::Approx(-4.0));
+    // After 40 s ahead, a 20 s look to the side (a third of the 60 s window) does not move the median.
+    for (int i = 0; i < 15 * 40; i++)
+        t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{2.0, -4.0});
+    for (int i = 0; i < 15 * 20; i++)
+        t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{25.0, -4.0});
+    CHECK(t.gaze_centre()->first < 5.0);
+    // Minutes to the side: the centre follows, but never beyond 12 degrees.
+    for (int i = 0; i < 15 * 120; i++)
+        t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{25.0, -4.0});
+    CHECK(t.gaze_centre()->first == doctest::Approx(12.0));
+}
+
+TEST_CASE("pupil gaze centre: a pitch clamp of 0 keeps the pitch centre at straight ahead, the yaw is still learned") {
+    const double dt = 1.0 / 15, k = 6;
+    eye::PupilTracker t(0.82, 0.08, 3, eye::kPupilOneEuroMm, 0.06, 1, 1);
+    eye::PupilTracker::Guard g;
+    g.relative = true;
+    g.gaze_down_deg = 25;
+    g.centre_max_pitch_deg = 0;
+    t.set_guard(g);
+    // A wearer who mostly looks 10 degrees down: the pitch centre stays 0, so a look 27 degrees down is held.
+    for (int i = 0; i < 15 * 30; i++)
+        t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0, -10.0});
+    REQUIRE(t.gaze_centre());
+    CHECK(t.gaze_centre()->first == doctest::Approx(3.0));
+    CHECK(t.gaze_centre()->second == doctest::Approx(0.0));
+    for (int i = 0; i < 15; i++)
+        t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0, -27.0});
+    CHECK(t.gaze_held());
 }

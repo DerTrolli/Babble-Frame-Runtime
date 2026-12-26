@@ -1,6 +1,9 @@
 // The Babble mouth and eye tracking runtime for the Steam Frame, which stops at EOF on fd 3 or at SIGTERM.
 
 #include "babble_version.h"
+#include "calib/calibration_runner.h"
+#include "capture/live_values.h"
+#include "model/steamvr_gaze.h"
 #include "camera/tracking_source.h"
 #include "camera/usb/babble_usb_source.h"
 #include "camera/usb/uvc.h"
@@ -738,7 +741,25 @@ int main(int argc, char **argv) {
         LOG.info("dashboard: debug overlay %s", on ? "on" : "off");
     };
     set_dashboard(dcfg.value("enabled", true));
-    // The debug overlay can start this tracking visualizer.
+    // The optional guided calibration of the Calibrate page, which shows its own head-locked overlay.
+    calib::CalibrationRunner calibration;
+    calibration.start(steamvr, state, thread_spec(threads, "calib", "bbl-calib"),
+                      {paths::resource_dir() / "fonts", paths::state_dir() / "sounds", true});
+    // The config names of the pipelines that the Calibrate page works on, or "" if they do not run.
+    auto pipeline_of_type = [&](const char *type) -> std::string {
+        for (auto &p : pipelines) {
+            const json pc = cfg["pipelines"].value(p->name(), json::object());
+            if (pc.value("type", "") == type)
+                return p->name();
+        }
+        return "";
+    };
+    const std::string gaze_pipeline = pipeline_of_type("steamvr_gaze");
+    const std::string eye_pipeline = pipeline_of_type("babble_eye");
+    auto gaze_cal_id = [&] { return "/pipelines/" + gaze_pipeline + "/calibration"; };
+    auto lid_cal_id = [&] { return "/pipelines/" + eye_pipeline + "/eyelid_calibration"; };
+
+
     AppLauncher visualizer(cfg.value("visualizer", json::object()),
                            (paths::state_dir() / "visualizer.log").string());
     const std::filesystem::path settings_file = default_settings_file();
@@ -1014,6 +1035,7 @@ int main(int argc, char **argv) {
                     {"profile", BABBLE_PROFILE_NAME},
                     {"recording", recorder && recorder->available()},
                     {"upload", uploader.available()},
+                    {"features", json::array({"live"})},
                     {"sources", {{"eye", eye}, {"mouth", mouth}}}};
     };
     capture_backend.on_start = [&](const json &req) {
@@ -1111,6 +1133,13 @@ int main(int argc, char **argv) {
         return s;
     };
     capture_backend.on_status = capture_status;
+    // The read-only eye values for the app's step checks. It only reads the expression state.
+    capture::LiveValues live_values(state);
+    capture_backend.on_live = [&](const json &) {
+        capture::Result r;
+        r.data = live_values.read(mono_ns());
+        return r;
+    };
     capture_backend.on_upload = [&](const std::string &session) { return uploader.queue(session); };
     // The installer gets the optional capture app from its GitHub releases.
     const json app_cfg = capture_cfg.value("app", json::object());
@@ -1362,7 +1391,80 @@ int main(int argc, char **argv) {
                 else
                     visualizer.start();
             }
+            // The Calibrate page: start, cancel, switch and reset, and save a finished calibration.
+            using CA = ui::CalibrationAction;
+            using Kind = calib::CalibrationSession::Kind;
+            const CA ca = dashboard->take_calibration_request();
+            auto now_text = [] {
+                const time_t wall = time(nullptr);
+                char when[32];
+                strftime(when, sizeof(when), "%Y-%m-%dT%H:%M:%S", localtime(&wall));
+                return std::string(when);
+            };
+            // The gaze correction is retired (see gaze::kCalibrationApplies), so only the eyelids can be calibrated.
+            const bool gaze_cal = gaze::kCalibrationApplies && !gaze_pipeline.empty();
+            if ((ca == CA::StartGaze && gaze_cal) || (ca == CA::StartLids && !eye_pipeline.empty())) {
+                calib::CalibrationSession::Options o;
+                o.created = now_text();
+                if (!eye_pipeline.empty())
+                    o.openness_source = cfg["pipelines"][eye_pipeline].value("openness_source", "model");
+                calibration.request(ca == CA::StartGaze ? Kind::Gaze : Kind::Lids, o);
+            } else if (ca == CA::Cancel) {
+                calibration.cancel();
+            } else if ((ca == CA::GazeOn || ca == CA::GazeOff) && gaze_cal) {
+                apply_setting(gaze_cal_id() + "/enabled", ca == CA::GazeOn, Origin::Dashboard);
+            } else if ((ca == CA::LidsOn || ca == CA::LidsOff) && !eye_pipeline.empty()) {
+                apply_setting(lid_cal_id() + "/enabled", ca == CA::LidsOn, Origin::Dashboard);
+            } else if (ca == CA::ResetGaze && gaze_cal) {
+                apply_setting(gaze_cal_id(), json{{"enabled", false}}, Origin::Dashboard);
+                calibration.set_status(Kind::Gaze, "Gaze calibration removed.");
+            } else if (ca == CA::ResetLids && !eye_pipeline.empty()) {
+                apply_setting(lid_cal_id(), json{{"enabled", false}}, Origin::Dashboard);
+                calibration.set_status(Kind::Lids, "Eyelid calibration removed. The eyelids learn on their own again.");
+            }
+            if (auto r = calibration.take_result()) {
+                const bool gaze = r->first == Kind::Gaze;
+                const std::string id = gaze ? gaze_cal_id() : lid_cal_id();
+                if (!(gaze ? gaze_pipeline : eye_pipeline).empty())
+                    apply_setting(id, r->second, Origin::Dashboard);
+            }
+
             ui::Status st;
+            {
+                const auto snap = calibration.snapshot();
+                auto row = [&](const std::string &pipeline, const std::string &id, Kind kind) {
+                    ui::CalibrationRow c;
+                    c.available = !pipeline.empty();
+                    if (!c.available)
+                        return c;
+                    const json::json_pointer ptr(id);
+                    const json v = cfg.contains(ptr) ? cfg[ptr] : json();
+                    c.saved = v.is_object() && (v.contains("left") || v.contains("right"));
+                    c.enabled = c.saved && v.value("enabled", false);
+                    c.running = snap.active && snap.kind == kind;
+                    c.detail = kind == Kind::Gaze ? snap.gaze_status : snap.lids_status;
+                    if (c.detail.empty() && c.saved) {
+                        const std::string when = v.value("created", "");
+                        if (kind == Kind::Gaze && v["left"].is_object() && v["right"].is_object()) {
+                            char buf[200];
+                            std::snprintf(buf, sizeof buf, "Saved %s. Error left %.1f° to %.1f°, right %.1f° to %.1f°.",
+                                          when.substr(0, 10).c_str(), v["left"].value("raw_median_deg", 0.0),
+                                          v["left"].value("expected_median_deg", 0.0),
+                                          v["right"].value("raw_median_deg", 0.0),
+                                          v["right"].value("expected_median_deg", 0.0));
+                            c.detail = buf;
+                        } else {
+                            c.detail = "Saved " + when.substr(0, 10) + " for the " +
+                                       (v.value("source", "model") == "native" ? "Native" : "Babble") +
+                                       " openness source.";
+                        }
+                    }
+                    return c;
+                };
+                if (gaze::kCalibrationApplies)
+                    st.calibration.gaze = row(gaze_pipeline, gaze_cal_id(), Kind::Gaze);
+                st.calibration.lids = row(eye_pipeline, lid_cal_id(), Kind::Lids);
+            }
             st.steamvr = steamvr.connected();
             st.worn = steamvr.worn();
             st.mouth = feed_status(mouth_feed());
@@ -1583,6 +1685,7 @@ int main(int argc, char **argv) {
         _exit(1);
     }).detach();
     dashboard->stop();
+    calibration.stop();
     capture_server.close();
     for (auto &s : sources)
         s.src->set_frame_tap(nullptr);   // The recorder stops with the sinks.
@@ -1599,6 +1702,7 @@ int main(int argc, char **argv) {
     eye_server.stop();
     steamvr.stop();
     dashboard->release_gpu();   // OpenVR requires that its Vulkan objects outlive the connection.
+    calibration.release_gpu();
     LOG.info("stopped");
     return 0;
 }

@@ -1,0 +1,48 @@
+name: Upstream sync
+
+# Once a week, merge the newest Project Babble main into a sync branch and open a pull request, so that CI tests it
+# before it reaches main. A merge conflict fails the run and lists the files.
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    outputs:
+      branch: ${{ steps.merge.outputs.branch }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Merge upstream
+        id: merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          out=$(tools/sync_upstream.sh)
+          echo "$out"
+          if echo "$out" | grep -q "^Pushed "; then
+            echo "branch=$(git branch --show-current)" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Open pull request
+        if: steps.merge.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr create --base main --head "${{ steps.merge.outputs.branch }}" \
+            --title "Sync with upstream ($(date +%Y-%m-%d))" \
+            --body "Merges the newest Project-Babble/Babble-Frame-Runtime main. Merge when CI is green." || true
+
+  test:
+    needs: sync
+    if: needs.sync.outputs.branch != ''
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.sync.outputs.branch }}

@@ -78,6 +78,7 @@ add_library(babble_core STATIC
     src/platform/process.cpp
     src/platform/curl.cpp
     src/capture/capture_protocol.cpp
+    src/capture/live_values.cpp
     src/capture/capture_server.cpp
     src/capture/github_release.cpp
     src/capture/app_installer.cpp
@@ -92,6 +93,9 @@ add_library(babble_core STATIC
     src/ui/dashboard_view.cpp
     src/ui/dashboard.cpp
     src/ui/vk_uploader.cpp
+    src/calib/gaze_fit.cpp
+    src/calib/calibration_session.cpp
+    src/calib/calibration_runner.cpp
 )
 if(BABBLE_FRUNK_MOUTH)
     # Add the code for the stereo mouth cameras of the Frame, which only dev builds use.
@@ -176,6 +180,7 @@ if(BABBLE_TESTS)
         tests/test_eye_kit.cpp
         tests/test_postprocess.cpp
         tests/test_gaze.cpp
+        tests/test_calibration.cpp
         tests/test_dashboard.cpp
         tests/test_eye_server.cpp
         tests/test_packager.cpp
@@ -191,6 +196,7 @@ if(BABBLE_TESTS)
         tests/test_record_sink.cpp
         tests/test_process.cpp
         tests/test_capture_protocol.cpp
+        tests/test_capture_live.cpp
         tests/test_sha256.cpp
         tests/test_capture_apps.cpp
         tests/test_runtime_updater.cpp

@@ -86,6 +86,28 @@ void OpennessCalibrator::set_timing(size_t skip, size_t warmup, size_t every, si
         lows_.pop_front();
 }
 
+bool OpennessCalibrator::seed(double neutral, std::optional<double> wide, double closed) {
+    if (!std::isfinite(neutral) || !std::isfinite(closed) || neutral <= 0 || closed < 0 || closed >= neutral ||
+        (wide && (!std::isfinite(*wide) || *wide <= neutral)))
+        return false;
+    b_ = std::max(p_.floor, neutral);
+    acc_ = p_.acc0;
+    f_ = std::clamp(closed / b_, 0.0, 0.9);
+    hold_closed_ = true;
+    hold_ceiling_ = wide.has_value();
+    c_ = std::min(hold_ceiling_ ? std::max(1.02, *wide / b_) : 1.0 + p_.widen_seed, cap());
+    ready_ = true;
+    seed_.clear();
+    chunk_.clear();
+    recent_.clear();
+    lows_.clear();
+    troughs_.clear();
+    closing_ = false;
+    if (filter_)
+        filter_->reset();
+    return true;
+}
+
 OpennessCalibrator::Out OpennessCalibrator::update(double x, double dt_s) {
     n_++;
     double value;
@@ -132,7 +154,7 @@ OpennessCalibrator::Out OpennessCalibrator::update(double x, double dt_s) {
         recent_.push_back(out.openness);
         if (recent_.size() > p_.peak_window)
             recent_.pop_front();
-        if (recent_.size() == p_.peak_window)
+        if (recent_.size() == p_.peak_window && !hold_ceiling_)
             c_ = std::max(c_, median(std::vector<double>(recent_.begin(), recent_.end())));
         c_ = std::min(c_, cap());   // Apply the cap again because the baseline drifts.
         out.widen = std::clamp((out.openness - 1.0) / (c_ - 1.0), 0.0, 1.0);
@@ -142,7 +164,7 @@ OpennessCalibrator::Out OpennessCalibrator::update(double x, double dt_s) {
         lows_.push_back(out.openness);
         while (lows_.size() > window)
             lows_.pop_front();
-        if (p_.closed_seed > 0) {
+        if (p_.closed_seed > 0 && !hold_closed_) {
             if (!closing_ && out.openness < p_.closed_enter) {
                 closing_ = true;
                 close_min_ = p_.closed_enter;
@@ -190,30 +212,140 @@ void PupilTracker::set_base_window(size_t window, size_t min) {
         base_buf_.pop_front();
 }
 
-PupilTracker::Result PupilTracker::update(double openness, std::optional<double> d, double k, double dt_s) {
-    if (open_ && openness < gate_)
+// A trusted sample goes into the recent values, the baseline and the shown target.
+void PupilTracker::add_trusted(double px) {
+    recent_.push_back(px);
+    if (recent_.size() > 8)
+        recent_.pop_front();
+    base_buf_.push_back(px);
+    if (base_buf_.size() > base_window_)
+        base_buf_.pop_front();
+    target_ = px;
+    if (base_buf_.size() >= base_min_ && (base_buf_.size() % 10 == 0 || !base_))
+        base_ = median(std::vector<double>(base_buf_.begin(), base_buf_.end()));
+}
+
+// Keep 0.1 s samples of the openness and the squint, and their relaxed and resting levels every 0.5 s.
+void PupilTracker::update_refs(double openness, double squint) {
+    if (last_hist_t_ < 0 || t_ - last_hist_t_ >= 0.1) {
+        last_hist_t_ = t_;
+        open_hist_.emplace_back(t_, openness);
+        squint_hist_.emplace_back(t_, squint);
+        while (!open_hist_.empty() && open_hist_.front().first < t_ - guard_.ref_window_s)
+            open_hist_.pop_front();
+        while (!squint_hist_.empty() && squint_hist_.front().first < t_ - guard_.ref_window_s)
+            squint_hist_.pop_front();
+    }
+    if (open_hist_.empty() || open_hist_.back().first - open_hist_.front().first < guard_.ref_min_s)
+        return;
+    if (open_ref_ && t_ - last_ref_t_ < 0.5)
+        return;
+    last_ref_t_ = t_;
+    std::vector<double> o, s;
+    for (const auto &[t, v] : open_hist_)
+        o.push_back(v);
+    for (const auto &[t, v] : squint_hist_)
+        s.push_back(v);
+    open_ref_ = std::clamp(percentile(std::move(o), guard_.open_pct), guard_.ref_floor, guard_.ref_cap);
+    squint_ref_ = percentile(std::move(s), guard_.squint_rest_pct);
+}
+
+bool PupilTracker::gaze_hides(double out, double down, const Guard &g, double margin) {
+    if (g.gaze_out_deg > 0 && out > g.gaze_out_deg + margin)
+        return true;
+    if (g.gaze_down_deg > 0 && down > g.gaze_down_deg + margin && std::fabs(out) < g.gaze_down_max_yaw - margin)
+        return true;
+    if (g.gaze_out_down_yaw > 0 && g.gaze_out_down_deg > 0 && out > g.gaze_out_down_yaw + margin &&
+        down > g.gaze_out_down_deg + margin)
+        return true;
+    return false;
+}
+
+// Keep 0.1 s samples of the gaze while the eye is open, and its median (the eye's own centre) every 0.5 s.
+void PupilTracker::update_centre(const Gaze &g) {
+    if (last_gaze_hist_t_ < 0 || t_ - last_gaze_hist_t_ >= 0.1) {
+        last_gaze_hist_t_ = t_;
+        gaze_hist_.emplace_back(t_, g);
+        while (!gaze_hist_.empty() && gaze_hist_.front().first < t_ - guard_.centre_window_s)
+            gaze_hist_.pop_front();
+    }
+    if (gaze_hist_.empty() || gaze_hist_.back().first - gaze_hist_.front().first < guard_.centre_min_s)
+        return;
+    if (centre_ && t_ - last_centre_t_ < 0.5)
+        return;
+    last_centre_t_ = t_;
+    std::vector<double> y, p;
+    for (const auto &[t, v] : gaze_hist_) {
+        y.push_back(v.yaw);
+        p.push_back(v.pitch);
+    }
+    const double my = guard_.centre_max_deg, mp = guard_.centre_max_pitch_deg;
+    centre_ = std::pair<double, double>{std::clamp(median(std::move(y)), -my, my), std::clamp(median(std::move(p)), -mp, mp)};
+}
+
+PupilTracker::Result PupilTracker::update(double openness, std::optional<double> d, double k, double dt_s,
+                                          double squint, std::optional<Gaze> gaze) {
+    t_ += std::max(0.0, dt_s);
+    double close_at = gate_, open_at = gate_ + hys_, squint_at = guard_.squint_gate;
+    if (guard_.relative) {
+        update_refs(openness, squint);
+        if (open_ref_) {   // The gates follow this eye's own relaxed openness and resting squint.
+            close_at = gate_ * *open_ref_;
+            open_at = (gate_ + hys_) * *open_ref_;
+            squint_at = *squint_ref_ + guard_.squint_gate;
+        } else {   // No relaxed level yet: a reasonably open eye counts.
+            close_at = open_at = guard_.start_open;
+            squint_at = 2.0;
+        }
+    }
+    if (open_ && openness < close_at)
         open_ = false;
-    else if (!open_ && openness >= gate_ + hys_)
+    else if (!open_ && openness >= open_at)
         open_ = true;
-    since_ = open_ ? since_ + 1 : 0;
-    const bool live = open_ && since_ > hold_;
+    if (squint_ok_ && squint >= squint_at)
+        squint_ok_ = false;
+    else if (!squint_ok_ && squint < squint_at - guard_.squint_hys)
+        squint_ok_ = true;
+    // The gaze gates: the centre learns only from an open, unsquinted eye, so blinks and squints don't move it.
+    const bool gaze_gates = guard_.gaze_out_deg > 0 || guard_.gaze_down_deg > 0 || guard_.gaze_out_down_yaw > 0;
+    if (gaze_gates && gaze) {
+        if (open_ && squint_ok_ && !fixed_centre_)
+            update_centre(*gaze);
+        if (const auto c = gaze_centre()) {
+            const double out = outward_sign_ * (gaze->yaw - c->first), down = c->second - gaze->pitch;
+            gaze_held_ = gaze_held_ ? gaze_hides(out, down, guard_, -guard_.gaze_hys_deg)
+                                    : gaze_hides(out, down, guard_);
+        } else {
+            gaze_held_ = false;
+        }
+    } else {
+        gaze_held_ = false;   // No fresh gaze: these gates can't say anything.
+    }
+    const bool trusted = open_ && squint_ok_ && !gaze_held_;
+    since_ = trusted ? since_ + 1 : 0;
+    const bool live = trusted && since_ > hold_;
+    const bool delayed = guard_.lookback_s > 0;
+    held_s_ = live ? 0.0 : held_s_ + std::max(0.0, dt_s);
     if (live) {
+        if (held_n_ > 0 && guard_.recover_s > 0)
+            recover_until_ = t_ + guard_.recover_s;   // Coming back from a hold: return slowly.
         held_n_ = 0;
         if (d) {
-            const double px = *d;
-            recent_.push_back(px);
-            if (recent_.size() > 8)
-                recent_.pop_front();
-            base_buf_.push_back(px);
-            if (base_buf_.size() > base_window_)
-                base_buf_.pop_front();
-            target_ = px;
-            if (base_buf_.size() >= base_min_ && (base_buf_.size() % 10 == 0 || !base_))
-                base_ = median(std::vector<double>(base_buf_.begin(), base_buf_.end()));
+            if (delayed)
+                pending_.emplace_back(t_, *d);
+            else
+                add_trusted(*d);
         }
-    } else {   // Hold a recent value while the lid is shut.
+        // Samples that stayed trusted for lookback_s were not the start of a squint or a blink.
+        while (!pending_.empty() && pending_.front().first <= t_ - guard_.lookback_s) {
+            add_trusted(pending_.front().second);
+            pending_.pop_front();
+        }
+    } else {   // Hold a recent value while the lid is shut or the eye squints.
+        if (delayed)
+            pending_.clear();   // The lid or the squint was already moving: these may show a covered pupil.
         if (held_n_ == 0 && !recent_.empty())
-            target_ = median(std::vector<double>(recent_.begin(), recent_.end()));
+            target_ = delayed ? recent_.back() : median(std::vector<double>(recent_.begin(), recent_.end()));
         held_n_++;
     }
     if (!target_)
@@ -222,7 +354,9 @@ PupilTracker::Result PupilTracker::update(double openness, std::optional<double>
     const double want = filter_ ? filter_->apply(*target_, dt_s) : *target_;
     if (!disp_)
         disp_ = want;
-    const double rate = k == 1.0 ? rate_ : rate_ * k;
+    double rate = k == 1.0 ? rate_ : rate_ * k;
+    if (t_ < recover_until_)
+        rate *= guard_.recover_rate;
     *disp_ += std::max(-rate, std::min(rate, want - *disp_));
     Result r;
     r.px = disp_;

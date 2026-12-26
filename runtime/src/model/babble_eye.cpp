@@ -53,6 +53,7 @@ bool BabbleEye::init() {
     combine_widen_ = cfg_.value("combine_widen", true);
     combine_dilation_ = cfg_.value("combine_dilation", true);
     combine_squint_ = cfg_.value("combine_squint", true);
+    squint_both_ = cfg_.value("pupil_squint_both", false);
     // The eyes use their own One Euro filters, which are tuned apart from the mouth filters.
     lid_filter_ = one_euro_params(cfg_.value("one_euro", nlohmann::json::object()), eye::kLidOneEuro);
     // The eye kit gives the pupil in mm, so its filter and rate limit are in mm.
@@ -66,6 +67,8 @@ bool BabbleEye::init() {
         }
         baseline_calib_ = mode == "baseline";
     }
+    if (!set_lid_calibration(cfg_.value("eyelid_calibration", nlohmann::json())))
+        LOG.warn("pipeline %s: ignoring a malformed eyelid calibration", name_.c_str());
 
     start_session();
 
@@ -86,8 +89,21 @@ bool BabbleEye::init() {
                                 "_RightEyeNeutral", "_RightEyeWideRaw", "_RightEyeClosedRaw"};
     for (int i = 0; i < 6; i++)
         cal_ids_[i] = deps_.state.add_signal(cal_names[i]);
+    if (kit_->has_widen()) {
+        widen_raw_ids_[0] = deps_.state.add_signal("_LeftEyeWidenRaw");
+        widen_raw_ids_[1] = deps_.state.add_signal("_RightEyeWidenRaw");
+    }
     mm_ids_[0] = deps_.state.add_signal("_LeftEyePupilMm");
     mm_ids_[1] = deps_.state.add_signal("_RightEyePupilMm");
+    live_ids_[0] = deps_.state.add_signal("_LeftEyePupilLive");
+    live_ids_[1] = deps_.state.add_signal("_RightEyePupilLive");
+    // The eye kit's pupil before the guard, and each eye's own squint before combine_squint: for recordings only.
+    raw_mm_ids_[0] = deps_.state.add_signal("_LeftEyePupilRawMm");
+    raw_mm_ids_[1] = deps_.state.add_signal("_RightEyePupilRawMm");
+    if (kit_->has_squint()) {
+        squint_own_ids_[0] = deps_.state.add_signal("_LeftEyeSquintOwn");
+        squint_own_ids_[1] = deps_.state.add_signal("_RightEyeSquintOwn");
+    }
 
     flip_.resize(400 * 400);
     LOG.info("pipeline %s: eye kit, lid + pupil centre (%u px)%s%s and pupil mm from a %u px crop (%u px), %s, on %s, "
@@ -110,10 +126,14 @@ void BabbleEye::start_session() {
         trackers_.emplace_back(cfg_.value("pupil_gate", 0.4), cfg_.value("pupil_gate_hys", 0.1),
                                int(tuned_.count(cfg_.value("pupil_hold_s", 0.1) * tuned_.ref_hz)),
                                pupil_filter_, cfg_.value("pupil_rate_mm", 0.06), 1, 1);
+        trackers_.back().set_guard(pupil_guard());
+        trackers_.back().set_outward_sign(e == 0 ? 1 : -1);   // e = 0 is the wearer's right eye.
         lid_euro_[e].reset();
         if (lid_filter_)
             lid_euro_[e].emplace(1, *lid_filter_);
     }
+    seed_lids();
+    pupil_hold_logged_[0] = pupil_hold_logged_[1] = false;
     for (auto &m : squint_min_)
         m.reset();
     if (kit_)
@@ -121,6 +141,87 @@ void BabbleEye::start_session() {
     set_pupil_windows();
     last_capture_ns_ = 0;
     update_rate_.restart();   // The gap before this session is not an update interval.
+}
+
+// Starts the eyelid calibrators from the guided calibration, if it is on and fits the openness source that runs now.
+// Only the pipeline thread calls this.
+void BabbleEye::seed_lids() {
+    widen_gain_eye_ = {widen_gain_, widen_gain_};
+    {
+        std::lock_guard<std::mutex> lock(lid_cal_mutex_);
+        const std::string source = native_openness_ ? "native" : "model";
+        if (lid_cal_.enabled && lid_cal_.source == source && use_calib_ && baseline_calib_) {
+            // The calibration names the wearer's eyes; the module sides follow babble_swap as in process().
+            const int view[2] = {babble_swap_ ? 0 : 1, babble_swap_ ? 1 : 0};
+            const calib::EyelidCalibration::Eye *eyes[2] = {&lid_cal_.left, &lid_cal_.right};
+            int seeded = 0;
+            for (int k = 0; k < 2; k++) {
+                const auto &e = *eyes[k];
+                if (!e.usable())
+                    continue;
+                if (openness_[size_t(view[k])].seed(e.neutral, e.wide, e.closed))
+                    seeded++;
+                if (e.widen_head && *e.widen_head > 0)
+                    widen_gain_eye_[size_t(view[k])] = std::clamp(*e.widen_head, 0.2, 1.5);
+            }
+            LOG.info("pipeline %s: eyelids start from the saved calibration (%d of 2 eyes)", name_.c_str(), seeded);
+        } else if (lid_cal_.enabled && lid_cal_.source != source) {
+            LOG.info("pipeline %s: the saved eyelid calibration is for the %s source, so it is not used",
+                     name_.c_str(), lid_cal_.source.c_str());
+        }
+    }
+}
+
+// The gaze of each eye (index 0 = the wearer's right eye) from the gaze pipeline's signals, if fresh.
+std::array<std::optional<eye::PupilTracker::Gaze>, 2> BabbleEye::read_gaze() {
+    std::array<std::optional<eye::PupilTracker::Gaze>, 2> out{};
+    if (deps_.state.count() != gaze_resolved_count_) {   // The gaze pipeline may register its signals later.
+        gaze_resolved_count_ = deps_.state.count();
+        const char *names[4] = {"_RightEyeYawRawDeg", "_RightEyePitchRawDeg", "_LeftEyeYawRawDeg", "_LeftEyePitchRawDeg"};
+        gaze_ids_ok_ = true;
+        for (int i = 0; i < 4; i++) {
+            bool found = false;
+            for (SignalId id = 0; id < gaze_resolved_count_ && !found; id++)
+                if (deps_.state.name(id) == names[i]) {
+                    gaze_ids_[i] = id;
+                    found = true;
+                }
+            gaze_ids_ok_ = gaze_ids_ok_ && found;
+        }
+    }
+    if (!gaze_ids_ok_)
+        return out;
+    Signal v[4];
+    deps_.state.read(gaze_ids_, v);
+    const uint64_t now = mono_ns();
+    for (int e = 0; e < 2; e++) {
+        const Signal &y = v[2 * e], &p = v[2 * e + 1];
+        auto fresh = [&](const Signal &s) { return s.t_ns != 0 && s.t_ns + 300'000'000ull >= now; };
+        if (fresh(y) && fresh(p))
+            out[e] = eye::PupilTracker::Gaze{y.value, p.value};
+    }
+    return out;
+}
+
+// The squint guard of the pupil trackers, from the settings.
+eye::PupilTracker::Guard BabbleEye::pupil_guard() const {
+    eye::PupilTracker::Guard g;
+    g.lookback_s = std::max(0.0, cfg_.value("pupil_lookback_s", 0.0));
+    g.squint_gate = cfg_.value("pupil_squint_gate", 2.0);
+    g.recover_s = std::max(0.0, cfg_.value("pupil_recover_s", 0.0));
+    g.recover_rate = std::clamp(cfg_.value("pupil_recover_rate", 1.0), 0.05, 1.0);
+    g.relative = cfg_.value("pupil_gate_relative", false);
+    g.gaze_out_deg = std::max(0.0, cfg_.value("pupil_gaze_out_deg", 0.0));
+    g.gaze_down_deg = std::max(0.0, cfg_.value("pupil_gaze_down_deg", 0.0));
+    g.gaze_down_max_yaw = cfg_.value("pupil_gaze_down_max_yaw", 10.0);
+    g.gaze_out_down_yaw = std::max(0.0, cfg_.value("pupil_gaze_out_down_yaw", 0.0));
+    g.gaze_out_down_deg = std::max(0.0, cfg_.value("pupil_gaze_out_down_deg", 0.0));
+    g.gaze_hys_deg = std::max(0.0, cfg_.value("pupil_gaze_hys_deg", 2.0));
+    g.centre_window_s = std::max(5.0, cfg_.value("pupil_gaze_centre_s", 60.0));
+    // The yaw centre is learned; the pitch centre is clamped to this (0 = SteamVR's straight ahead), because many
+    // wearers look down for long stretches, which pulled a learned pitch centre 8 to 12 degrees down.
+    g.centre_max_pitch_deg = std::clamp(cfg_.value("pupil_gaze_pitch_centre_max_deg", 0.0), 0.0, 12.0);
+    return g;
 }
 
 // Set the pupil baseline window and the minimum samples for the first baseline, in pupil samples.
@@ -162,7 +263,38 @@ void BabbleEye::retune(double hz) {
     LOG.info("pipeline %s: eye filters tuned for %.0f updates/s", name_.c_str(), hz);
 }
 
+bool BabbleEye::set_lid_calibration(const nlohmann::json &value) {
+    auto c = calib::EyelidCalibration::from_json(value);
+    if (!c)
+        return false;
+    std::lock_guard<std::mutex> lock(lid_cal_mutex_);
+    lid_cal_ = *c;
+    lid_cal_json_ = value;
+    return true;
+}
+
 bool BabbleEye::set_option(const std::string &key, const nlohmann::json &value) {
+    if (key == "eyelid_calibration" || key == "eyelid_calibration/enabled") {
+        nlohmann::json next;
+        {
+            std::lock_guard<std::mutex> lock(lid_cal_mutex_);
+            next = lid_cal_json_;
+        }
+        if (key == "eyelid_calibration") {
+            next = value;
+        } else {
+            if (!value.is_boolean())
+                return false;
+            if (!next.is_object())
+                next = nlohmann::json::object();
+            next["enabled"] = value;
+        }
+        if (!set_lid_calibration(next))
+            return false;
+        lid_reseed_pending_ = true;   // Only the eyelid calibrators start again; tracking carries on.
+        LOG.info("pipeline %s: eyelid calibration %s", name_.c_str(), next.value("enabled", false) ? "on" : "off");
+        return true;
+    }
     if ((key == "combine_widen" || key == "combine_dilation" || key == "combine_squint") && value.is_boolean()) {
         auto &flag = key == "combine_widen" ? combine_widen_ : key == "combine_dilation" ? combine_dilation_ : combine_squint_;
         if (value.get<bool>() != flag.exchange(value.get<bool>()))
@@ -225,8 +357,15 @@ void BabbleEye::on_stop() {
 }
 
 void BabbleEye::process(const StereoFrame &sf) {
-    if (reset_pending_.exchange(false))
+    if (reset_pending_.exchange(false)) {
+        lid_reseed_pending_ = false;
         start_session();
+    }
+    if (lid_reseed_pending_.exchange(false)) {
+        for (auto &c : openness_)
+            c = eye::OpennessCalibrator(openness_params(), lid_filter_);
+        seed_lids();
+    }
     // Retune after a 10% change in the real update rate, but not more than one time each second.
     update_rate_.tick(sf.capture_ns);
     // The One Euro filters use dt in seconds, which is 0 for the first update.
@@ -292,14 +431,32 @@ void BabbleEye::process(const StereoFrame &sf) {
     }
     if (head_widen)   // The Widen head replaces the Widen from the openness.
         for (int e = 0; e < 2; e++)
-            widen[e] = std::clamp((*head_widen)[e] / widen_gain_, 0.0, 1.0);
+            widen[e] = std::clamp((*head_widen)[e] / widen_gain_eye_[e], 0.0, 1.0);
     std::optional<double> shown_mm[2];
+    bool pupil_live[2] = {false, false};
+    // The pupil guard gets the average of both eyes' squint: a squint on one side lowers the other lid too, and its
+    // own squint value can stay low while its pupil is covered (seen in the Dec 26 recordings).
+    const double guard_squint = (squint[0] + squint[1]) / 2;
+    const auto gaze = read_gaze();
     for (int e = 0; e < 2; e++) {
         // The tracker gates the pupil on the calibrated openness and holds a recent value through blinks.
-        auto r = trackers_[e].update(o[e], pupil[e], tuned_.k(), dt);
+        // A squint covers part of the pupil, so the tracker holds the size from before it.
+        auto r = trackers_[e].update(o[e], pupil[e], tuned_.k(), dt, squint_both_ ? guard_squint : squint[e], gaze[e]);
+        // Log a pupil that stays held, so that a stuck gate shows in the log.
+        const auto &tr = trackers_[e];
+        if (!pupil_hold_logged_[e] && tr.held_s() > 10) {
+            pupil_hold_logged_[e] = true;
+            LOG.warn("pipeline %s: pupil of view %d held for 10 s (openness %.2f, relaxed %.2f, squint %.2f, rest %.2f)",
+                     name_.c_str(), e, o[e], tr.relaxed().value_or(-1), squint[e], tr.squint_rest().value_or(-1));
+        } else if (pupil_hold_logged_[e] && tr.held_s() == 0) {
+            pupil_hold_logged_[e] = false;
+            LOG.info("pipeline %s: pupil of view %d live again", name_.c_str(), e);
+        }
         dil[e] = eye::dilation(r, pupil_gain_);
         shown_mm[e] = r.px;
+        pupil_live[e] = r.live;
     }
+    const double squint_own[2] = {squint[0], squint[1]};
     if (combine_squint_.load(std::memory_order_relaxed))
         squint[0] = squint[1] = (squint[0] + squint[1]) / 2;
     if (combine_widen_.load(std::memory_order_relaxed))
@@ -327,12 +484,24 @@ void BabbleEye::process(const StereoFrame &sf) {
         updates.emplace_back(squint_ids_[0], Signal{float(squint[left]), 1.0f, sf.capture_ns});
         updates.emplace_back(squint_ids_[1], Signal{float(squint[right]), 1.0f, sf.capture_ns});
     }
+    if (kit_->has_widen()) {
+        updates.emplace_back(widen_raw_ids_[0], Signal{float(kr.widen[left]), 1.0f, sf.capture_ns});
+        updates.emplace_back(widen_raw_ids_[1], Signal{float(kr.widen[right]), 1.0f, sf.capture_ns});
+    }
     updates.emplace_back(left_raw_id_, Signal{float(lid[left]), 1.0f, sf.capture_ns});
     updates.emplace_back(right_raw_id_, Signal{float(lid[right]), 1.0f, sf.capture_ns});
     if (shown_mm[left])
         updates.emplace_back(mm_ids_[0], Signal{float(*shown_mm[left]), 1.0f, sf.capture_ns});
     if (shown_mm[right])
         updates.emplace_back(mm_ids_[1], Signal{float(*shown_mm[right]), 1.0f, sf.capture_ns});
+    updates.emplace_back(raw_mm_ids_[0], Signal{float(pupil[left]), 1.0f, sf.capture_ns});
+    updates.emplace_back(raw_mm_ids_[1], Signal{float(pupil[right]), 1.0f, sf.capture_ns});
+    if (kit_->has_squint()) {
+        updates.emplace_back(squint_own_ids_[0], Signal{float(squint_own[left]), 1.0f, sf.capture_ns});
+        updates.emplace_back(squint_own_ids_[1], Signal{float(squint_own[right]), 1.0f, sf.capture_ns});
+    }
+    updates.emplace_back(live_ids_[0], Signal{pupil_live[left] ? 1.0f : 0.0f, 1.0f, sf.capture_ns});
+    updates.emplace_back(live_ids_[1], Signal{pupil_live[right] ? 1.0f : 0.0f, 1.0f, sf.capture_ns});
     if (use_calib_ && baseline_calib_) {
         for (int k = 0; k < 2; k++) {
             const auto &c = openness_[k == 0 ? left : right];
