@@ -13,6 +13,8 @@ upstream's work.
 - The weekly **Upstream sync** workflow runs the same steps and opens a pull request when upstream has new commits.
   A merge conflict stops the workflow with the conflicting files listed, so nothing half-merged is pushed.
 
+See [docs/STATUS.md](docs/STATUS.md) for the current state and [docs/DECISIONS.md](docs/DECISIONS.md) for why things are the way they are.
+
 ## Installing a fork build
 
 Install and roll back with the scripts in the release; the upstream `get.sh` would replace the fork with the upstream
