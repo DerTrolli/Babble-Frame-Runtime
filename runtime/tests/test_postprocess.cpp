@@ -489,7 +489,7 @@ struct PupilRun {
 PupilRun run_pupil(double hz, bool guard, const std::function<EyeMoment(double)> &profile, double seconds,
                    EyeMoment warm = {4.0, 1.0, 0.0}, double warm_s = 60) {
     const eye::RateScale r{90, hz};
-    const double gate = guard ? 0.72 : 0.4, hys = guard ? 0.08 : 0.1, hold_s = guard ? 0.2 : 0.1;
+    const double gate = guard ? 0.82 : 0.4, hys = guard ? 0.08 : 0.1, hold_s = guard ? 0.2 : 0.1;
     const double gain = guard ? 1.25 : 2.0;
     eye::PupilTracker t(gate, hys, int(r.count(hold_s * 90)), eye::kPupilOneEuroMm, 0.06, 1, 1);
     if (guard) {
@@ -623,4 +623,109 @@ TEST_CASE("pupil guard: eyes that rest lower, look down or rest with a squint st
             CHECK(run.held_end == 0);
         }
     }
+}
+
+TEST_CASE("pupil gaze gates: outward, down, and outward-and-down, from the eye's own centre") {
+    eye::PupilTracker::Guard g;
+    g.gaze_out_deg = 16;
+    g.gaze_down_deg = 25;
+    g.gaze_down_max_yaw = 10;
+    g.gaze_out_down_yaw = 9;
+    g.gaze_out_down_deg = 20;
+    using T = eye::PupilTracker;
+    CHECK(T::gaze_hides(17, 0, g));
+    CHECK_FALSE(T::gaze_hides(15, 0, g));
+    CHECK_FALSE(T::gaze_hides(-30, 0, g));   // Inward: the pupil stays visible.
+    CHECK(T::gaze_hides(0, 26, g));
+    CHECK(T::gaze_hides(-9, 26, g));
+    CHECK_FALSE(T::gaze_hides(-11, 26, g));  // Down, but turned inward: visible in the recordings.
+    CHECK(T::gaze_hides(10, 21, g));
+    CHECK_FALSE(T::gaze_hides(8, 21, g));
+    CHECK_FALSE(T::gaze_hides(0, 24, g));
+    eye::PupilTracker::Guard off;
+    CHECK_FALSE(T::gaze_hides(40, 40, off));   // All gates off by default.
+}
+
+namespace {
+
+// A tracker with the defaults.json guard, at 15 Hz, both eyes open, a 4 mm pupil.
+eye::PupilTracker gaze_tracker(int outward_sign) {
+    eye::PupilTracker t(0.82, 0.08, 3, eye::kPupilOneEuroMm, 0.06, 1, 1);
+    eye::PupilTracker::Guard g;
+    g.lookback_s = 0.4;
+    g.squint_gate = 0.4;
+    g.recover_s = 0.6;
+    g.recover_rate = 0.3;
+    g.relative = true;
+    g.gaze_out_deg = 16;
+    g.gaze_down_deg = 25;
+    g.gaze_out_down_yaw = 9;
+    g.gaze_out_down_deg = 20;
+    t.set_guard(g);
+    t.set_outward_sign(outward_sign);
+    return t;
+}
+
+}
+
+TEST_CASE("pupil gaze gates in the tracker: learned centre, outward eye only, hysteresis, no gaze means no gate") {
+    const double dt = 1.0 / 15, k = 6;
+    // SteamVR reads a few degrees off straight ahead (about 3 right and 5 down on the recordings).
+    const eye::PupilTracker::Gaze ahead{3.0, -5.0};
+    for (int sign : {1, -1}) {
+        CAPTURE(sign);
+        auto t = gaze_tracker(sign);
+        for (int i = 0; i < 15 * 3; i++) {   // Before 5 s of samples there is no centre, so no gaze gate.
+            t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0 + 20 * sign, -5.0});
+            CHECK_FALSE(t.gaze_held());
+        }
+        auto t2 = gaze_tracker(sign);
+        for (int i = 0; i < 15 * 10; i++)
+            t2.update(1.0, 4.0, k, dt, 0.0, ahead);
+        REQUIRE(t2.gaze_centre());
+        CHECK(t2.gaze_centre()->first == doctest::Approx(3.0));
+        CHECK(t2.gaze_centre()->second == doctest::Approx(-5.0));
+        // 18 degrees outward for this eye: held. The same angle inward: live.
+        auto r = t2.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0 + 18 * sign, -5.0});
+        CHECK(t2.gaze_held());
+        CHECK_FALSE(r.live);
+        // Hysteresis: back to 15 outward stays held (inside 16 by less than 2), 13 releases.
+        t2.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0 + 15 * sign, -5.0});
+        CHECK(t2.gaze_held());
+        t2.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0 + 13 * sign, -5.0});
+        CHECK_FALSE(t2.gaze_held());
+        auto t3 = gaze_tracker(sign);
+        for (int i = 0; i < 15 * 10; i++)
+            t3.update(1.0, 4.0, k, dt, 0.0, ahead);
+        t3.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0 - 18 * sign, -5.0});
+        CHECK_FALSE(t3.gaze_held());   // Inward.
+        t3.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{3.0, -5.0 - 27});
+        CHECK(t3.gaze_held());          // Straight down.
+        t3.update(1.0, 4.0, k, dt, 0.0, std::nullopt);
+        CHECK_FALSE(t3.gaze_held());   // No fresh gaze: the gaze gates say nothing.
+    }
+}
+
+TEST_CASE("pupil gaze centre: blinks and squints don't move it, long side glances move it only slowly, it is clamped") {
+    const double dt = 1.0 / 15, k = 6;
+    auto t = gaze_tracker(1);
+    for (int i = 0; i < 15 * 20; i++)   // 20 s ahead.
+        t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{2.0, -4.0});
+    for (int i = 0; i < 15 * 20; i++)   // 20 s of closed eyes with wild gaze values: not learned.
+        t.update(0.05, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{30.0, -40.0});
+    for (int i = 0; i < 15 * 10; i++)   // 10 s of a strong squint: not learned either.
+        t.update(1.0, 4.0, k, dt, 0.9, eye::PupilTracker::Gaze{30.0, -40.0});
+    REQUIRE(t.gaze_centre());
+    CHECK(t.gaze_centre()->first == doctest::Approx(2.0));
+    CHECK(t.gaze_centre()->second == doctest::Approx(-4.0));
+    // After 40 s ahead, a 20 s look to the side (a third of the 60 s window) does not move the median.
+    for (int i = 0; i < 15 * 40; i++)
+        t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{2.0, -4.0});
+    for (int i = 0; i < 15 * 20; i++)
+        t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{25.0, -4.0});
+    CHECK(t.gaze_centre()->first < 5.0);
+    // Minutes to the side: the centre follows, but never beyond 12 degrees.
+    for (int i = 0; i < 15 * 120; i++)
+        t.update(1.0, 4.0, k, dt, 0.0, eye::PupilTracker::Gaze{25.0, -4.0});
+    CHECK(t.gaze_centre()->first == doctest::Approx(12.0));
 }

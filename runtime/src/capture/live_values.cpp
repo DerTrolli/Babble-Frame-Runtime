@@ -9,10 +9,13 @@ using json = nlohmann::json;
 namespace {
 
 // The keys of one eye in the reply, and the signal name pattern of each ("{}" is Left or Right).
-constexpr const char *kKeys[] = {"lid", "lid_raw", "widen", "squint", "pupil_mm", "pupil_live", "gaze_yaw_deg",
-                                 "gaze_pitch_deg"};
-constexpr const char *kNames[] = {"{}EyeLid",        "_{}EyeLidRaw",     "{}EyeWiden",          "{}EyeSquint",
-                                  "_{}EyePupilMm",   "_{}EyePupilLive",  "_{}EyeYawRawDeg",     "_{}EyePitchRawDeg"};
+// The gaze keys come last: they don't count for the age of the eye values.
+constexpr const char *kKeys[] = {"lid",          "lid_raw",    "widen",        "squint",         "pupil_mm",
+                                 "pupil_live",   "pupil_raw_mm", "squint_own", "gaze_yaw_deg",   "gaze_pitch_deg"};
+constexpr const char *kNames[] = {"{}EyeLid",         "_{}EyeLidRaw",     "{}EyeWiden",       "{}EyeSquint",
+                                  "_{}EyePupilMm",    "_{}EyePupilLive",  "_{}EyePupilRawMm", "_{}EyeSquintOwn",
+                                  "_{}EyeYawRawDeg",  "_{}EyePitchRawDeg"};
+constexpr size_t kEyeKeys = 8;
 
 std::string signal_name(const char *pattern, const char *side) {
     std::string s = pattern;
@@ -64,7 +67,7 @@ json LiveValues::read(uint64_t now_ns) {
                 eye[kKeys[k]] = s.value > 0.5f;
             else
                 eye[kKeys[k]] = double(s.value);
-            if (k < 6)   // The eye values, not the gaze, give the age.
+            if (k < kEyeKeys)   // The eye values, not the gaze, give the age.
                 newest = std::max(newest, s.t_ns);
         }
         out[side == 0 ? "left" : "right"] = std::move(eye);

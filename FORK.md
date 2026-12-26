@@ -17,33 +17,51 @@ upstream's work.
 
 Install and roll back with the scripts in the release; the upstream `get.sh` would replace the fork with the upstream
 release. `~/.config/babble-frame-runtime/settings.json` is shared: upstream ignores the fork's two extra settings.
+The `fork-dev` prerelease holds one chosen build: CI publishes it only from a manual run (Actions > CI > Run workflow
+on the branch), so new commits never replace the build that is installed on a headset.
 
 ## Pupil squint guard
 
 A squint or a closing lid covers part of the pupil, so the eye kit reads it smaller, and upstream sent the smallest
-dilation (the pupils snapped to tiny in VRChat). The fork's pupil tracker trusts a pupil only while the eye is clearly
-open and the squint is low. With `pupil_gate_relative` (on), both gates follow this eye's own levels over the last
-60 s: open means at least 0.72 of its relaxed openness (the 80th percentile, entering again at 0.80 of it), and
-squinting means 0.4 above its resting squint (the 20th percentile), so an eye that rests low still gets a live pupil.
-Until 3 s of samples exist, an eye counts as open from 0.5. The relaxed level is capped at 1.0, so wide eyes
-(openness above 1 is Widen) don't raise the gate. A pupil held for over 10 s is logged (`pupil of view N held`).
-Known limit: a squint held for most of a minute becomes the new relaxed level, so after about 48 s the pupil shows
-the covered (smaller) size again.
+dilation (the pupils snapped to tiny in VRChat). The fork's pupil tracker shows a pupil only while it can be trusted,
+and otherwise holds the last trusted size.
 
-Checked on a Steam Frame on 2026-12-25 (build dev eb461de, with the live request): steady 15 eye frames per second
-while worn, no errors and no held-pupil warnings. How the pupils look during a squint is not confirmed yet. The shown size
-follows samples that stayed trusted for `pupil_lookback_s` (0.4 s); the last 0.4 s are dropped when the trust ends, so
-the start of a squint never reaches the display or the 60 s baseline. After a hold the size returns at 0.3 times the
-normal rate for 0.6 s (`pupil_recover_rate`, `pupil_recover_s`). `pupil_gain` is 1.25 instead of 2.0, so a pupil 40%
-below the baseline (not 25%) gives the smallest value. The cost is about 0.4 s more delay on real pupil changes.
-Setting `pupil_lookback_s` 0, `pupil_squint_gate` 2, `pupil_gate` 0.4, `pupil_gate_hys` 0.1, `pupil_hold_s` 0.1 and
-`pupil_gain` 2.0, with `pupil_gate_relative` off, gives upstream's behaviour back. The thresholds are first guesses until measured on a wearer.
+- **Lid:** with `pupil_gate_relative` (on) the gate follows this eye's relaxed openness (the 80th percentile of the
+  last 60 s, capped at 1.0 so wide eyes don't raise it): trusted from 0.90 of it, held below 0.82 (`pupil_gate`,
+  `pupil_gate_hys`). Until 3 s of samples exist, an eye counts as open from 0.5.
+- **Squint:** held when the squint is 0.4 above its resting level (the 20th percentile). With `pupil_squint_both` (on)
+  the guard uses the average of both eyes' squint, because a squint on one side covers the other pupil too while
+  that eye's own squint value can stay low. The squint sent to VRChat is unchanged.
+- **Gaze:** the pupil of an eye that looks far outward, or down, is hidden or covered in the camera picture while its
+  lid and squint look normal. Relative to the eye's own centre (the median of its gaze over `pupil_gaze_centre_s`
+  60 s while open, at most 12 degrees off straight ahead), the pupil is held when the eye looks outward more than
+  16 degrees (`pupil_gaze_out_deg`), down more than 25 with less than 10 sideways (`pupil_gaze_down_deg`,
+  `pupil_gaze_down_max_yaw`), or outward more than 9 and down more than 20 (`pupil_gaze_out_down_yaw`,
+  `pupil_gaze_out_down_deg`); it is released 2 degrees inside the gates (`pupil_gaze_hys_deg`). The gaze comes from
+  the gaze pipeline; without a fresh gaze, or before 5 s of centre samples, the gaze gates are off. 0 turns a gate off.
+- **Hold and return:** the shown size follows samples that stayed trusted for `pupil_lookback_s` (0.4 s); the last
+  0.4 s are dropped when the trust ends, so the start of a squint never reaches the display or the 60 s baseline.
+  After a hold the size returns at 0.3 times the normal rate for 0.6 s (`pupil_recover_rate`, `pupil_recover_s`).
+  `pupil_gain` is 1.25 instead of 2.0, so a pupil 40% below the baseline (not 25%) gives the smallest value. The cost
+  is about 0.4 s more delay on real pupil changes. A pupil held for over 10 s is logged (`pupil of view N held`).
+
+Known limits: a squint held for most of a minute becomes the new relaxed level, so the pupil then shows the covered
+size again; the gaze centre assumes the wearer mostly looks ahead. The thresholds come from one wearer's recordings
+(three wears, one evening), replayed through this code: against a stand-in truth, the share of non-calm frames with
+a wrong pupil fell from 26.5-27.3% (lid gate 0.72, own squint) to 18.7-23.0%, with calm frames held at about the same
+rate (13-15%); the gaze gates caught 44 of 48 hidden or covered eye-holds with 4 false holds of 108 visible ones.
+Setting `pupil_lookback_s` 0, `pupil_squint_gate` 2, `pupil_gate` 0.4, `pupil_gate_hys` 0.1, `pupil_hold_s` 0.1,
+`pupil_gain` 2.0, the gaze gates 0 and `pupil_gate_relative` and `pupil_squint_both` off gives upstream's behaviour.
+
+Checked on a Steam Frame on 2026-12-25 (build dev eb461de, before the averaged squint, lid gate 0.82 and gaze gates):
+steady 15 eye frames per second while worn, no errors and no held-pupil warnings.
 
 ## Live eye values for the capture app
 
 The capture socket (protocol 2, unchanged) answers a read-only `{"op":"live"}` after `hello`, which lists
 `"features":["live"]`. The reply is `{"op":"live","t_ns":…,"age_ms":…,"left":{…},"right":{…}}`; each eye has `lid`,
-`lid_raw`, `widen`, `squint`, `pupil_mm`, `pupil_live` (true while the pupil is live, false while it is held) and
+`lid_raw`, `widen`, `squint`, `pupil_mm` (shown), `pupil_live` (true while the pupil is live, false while it is held),
+`pupil_raw_mm` (the eye kit's value before the guard), `squint_own` (this eye's squint before averaging) and
 `gaze_yaw_deg`/`gaze_pitch_deg` (right and up positive). A value older than 0.5 s, or one that doesn't exist, is
 null; `age_ms` is the age of the newest eye value. "left" and "right" follow the Left/Right output signals (the
 wearer's eyes unless `babble_swap` is set). Unknown request fields are ignored. It only reads the expression state:

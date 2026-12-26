@@ -58,6 +58,12 @@ private:
     void set_pupil_windows();
     eye::PupilTracker::Guard pupil_guard() const;
     bool pupil_hold_logged_[2] = {false, false};
+    std::array<std::optional<eye::PupilTracker::Gaze>, 2> read_gaze();
+    size_t gaze_resolved_count_ = 0;
+    bool gaze_ids_ok_ = false;
+    std::array<SignalId, 4> gaze_ids_{};
+    std::array<SignalId, 2> raw_mm_ids_{}, squint_own_ids_{};
+    bool squint_both_ = false;   // The pupil guard gets the average squint of both eyes (defaults.json: on).
     eye::UpdateRate update_rate_{90.0};
     eye::RateScale tuned_;
     uint64_t last_retune_ns_ = 0;

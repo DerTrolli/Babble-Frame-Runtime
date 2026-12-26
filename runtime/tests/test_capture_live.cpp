@@ -17,7 +17,7 @@ constexpr uint64_t kMs = 1'000'000;
 // The eye signals as babble_eye and steamvr_gaze register them.
 struct EyeState {
     ExpressionState state;
-    SignalId lid_l, lid_r, raw_l, widen_l, squint_l, mm_l, live_l, live_r, yaw_l, pitch_l;
+    SignalId lid_l, lid_r, raw_l, widen_l, squint_l, mm_l, live_l, live_r, yaw_l, pitch_l, rawmm_l, sqown_l;
     EyeState() {
         lid_l = state.add_signal("LeftEyeLid");
         lid_r = state.add_signal("RightEyeLid");
@@ -29,11 +29,14 @@ struct EyeState {
         live_r = state.add_signal("_RightEyePupilLive");
         yaw_l = state.add_signal("_LeftEyeYawRawDeg");
         pitch_l = state.add_signal("_LeftEyePitchRawDeg");
+        rawmm_l = state.add_signal("_LeftEyePupilRawMm");
+        sqown_l = state.add_signal("_LeftEyeSquintOwn");
     }
     void eyes(uint64_t t) {
         const std::vector<std::pair<SignalId, Signal>> u = {
             {lid_l, {0.8f, 1, t}},   {lid_r, {0.9f, 1, t}},    {raw_l, {0.7f, 1, t}}, {widen_l, {0.1f, 1, t}},
-            {squint_l, {0.2f, 1, t}}, {mm_l, {4.0f, 1, t}},    {live_l, {1.0f, 1, t}}, {live_r, {0.0f, 1, t}}};
+            {squint_l, {0.2f, 1, t}}, {mm_l, {4.0f, 1, t}},    {live_l, {1.0f, 1, t}}, {live_r, {0.0f, 1, t}},
+            {rawmm_l, {3.1f, 1, t}},  {sqown_l, {0.05f, 1, t}}};
         state.update(u);
     }
     void gaze(uint64_t t) {
@@ -89,6 +92,9 @@ TEST_CASE("live values: fresh values per eye, null for missing or stale, bool fo
     CHECK(j["left"]["pupil_mm"].get<double>() == doctest::Approx(4.0));
     CHECK(j["left"]["pupil_live"] == true);
     CHECK(j["right"]["pupil_live"] == false);
+    CHECK(j["left"]["pupil_raw_mm"].get<double>() == doctest::Approx(3.1));   // Raw differs from the shown 4.0.
+    CHECK(j["left"]["squint_own"].get<double>() == doctest::Approx(0.05));
+    CHECK(j["right"]["pupil_raw_mm"].is_null());
     CHECK(j["left"]["gaze_yaw_deg"].get<double>() == doctest::Approx(-3.0));
     CHECK(j["left"]["gaze_pitch_deg"].get<double>() == doctest::Approx(2.0));
     CHECK(j["right"]["squint"].is_null());       // Never registered.

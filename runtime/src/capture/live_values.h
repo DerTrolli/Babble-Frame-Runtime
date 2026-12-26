@@ -20,11 +20,13 @@ public:
     explicit LiveValues(const ExpressionState &state) : state_(state) {}
 
     // {"t_ns", "age_ms" (of the newest eye value, or null), "left": {...}, "right": {...}}, each eye with lid,
-    // lid_raw, widen, squint, pupil_mm, pupil_live (true, false or null), gaze_yaw_deg and gaze_pitch_deg.
+    // lid_raw, widen, squint, pupil_mm (shown), pupil_live (true, false or null), pupil_raw_mm (the eye kit's value
+    // before the guard), squint_own (this eye's squint before combine_squint), gaze_yaw_deg and gaze_pitch_deg.
+    // The raw pupil and own squint are for recordings only: they are never sent to VRChat.
     nlohmann::json read(uint64_t now_ns);
 
 private:
-    static constexpr size_t kPerEye = 8;
+    static constexpr size_t kPerEye = 10;
     void resolve();
     const ExpressionState &state_;
     std::mutex mutex_;

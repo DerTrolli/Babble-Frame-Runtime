@@ -250,8 +250,41 @@ void PupilTracker::update_refs(double openness, double squint) {
     squint_ref_ = percentile(std::move(s), guard_.squint_rest_pct);
 }
 
+bool PupilTracker::gaze_hides(double out, double down, const Guard &g, double margin) {
+    if (g.gaze_out_deg > 0 && out > g.gaze_out_deg + margin)
+        return true;
+    if (g.gaze_down_deg > 0 && down > g.gaze_down_deg + margin && std::fabs(out) < g.gaze_down_max_yaw - margin)
+        return true;
+    if (g.gaze_out_down_yaw > 0 && g.gaze_out_down_deg > 0 && out > g.gaze_out_down_yaw + margin &&
+        down > g.gaze_out_down_deg + margin)
+        return true;
+    return false;
+}
+
+// Keep 0.1 s samples of the gaze while the eye is open, and its median (the eye's own centre) every 0.5 s.
+void PupilTracker::update_centre(const Gaze &g) {
+    if (last_gaze_hist_t_ < 0 || t_ - last_gaze_hist_t_ >= 0.1) {
+        last_gaze_hist_t_ = t_;
+        gaze_hist_.emplace_back(t_, g);
+        while (!gaze_hist_.empty() && gaze_hist_.front().first < t_ - guard_.centre_window_s)
+            gaze_hist_.pop_front();
+    }
+    if (gaze_hist_.empty() || gaze_hist_.back().first - gaze_hist_.front().first < guard_.centre_min_s)
+        return;
+    if (centre_ && t_ - last_centre_t_ < 0.5)
+        return;
+    last_centre_t_ = t_;
+    std::vector<double> y, p;
+    for (const auto &[t, v] : gaze_hist_) {
+        y.push_back(v.yaw);
+        p.push_back(v.pitch);
+    }
+    const double m = guard_.centre_max_deg;
+    centre_ = std::pair<double, double>{std::clamp(median(std::move(y)), -m, m), std::clamp(median(std::move(p)), -m, m)};
+}
+
 PupilTracker::Result PupilTracker::update(double openness, std::optional<double> d, double k, double dt_s,
-                                          double squint) {
+                                          double squint, std::optional<Gaze> gaze) {
     t_ += std::max(0.0, dt_s);
     double close_at = gate_, open_at = gate_ + hys_, squint_at = guard_.squint_gate;
     if (guard_.relative) {
@@ -273,7 +306,22 @@ PupilTracker::Result PupilTracker::update(double openness, std::optional<double>
         squint_ok_ = false;
     else if (!squint_ok_ && squint < squint_at - guard_.squint_hys)
         squint_ok_ = true;
-    const bool trusted = open_ && squint_ok_;
+    // The gaze gates: the centre learns only from an open, unsquinted eye, so blinks and squints don't move it.
+    const bool gaze_gates = guard_.gaze_out_deg > 0 || guard_.gaze_down_deg > 0 || guard_.gaze_out_down_yaw > 0;
+    if (gaze_gates && gaze) {
+        if (open_ && squint_ok_ && !fixed_centre_)
+            update_centre(*gaze);
+        if (const auto c = gaze_centre()) {
+            const double out = outward_sign_ * (gaze->yaw - c->first), down = c->second - gaze->pitch;
+            gaze_held_ = gaze_held_ ? gaze_hides(out, down, guard_, -guard_.gaze_hys_deg)
+                                    : gaze_hides(out, down, guard_);
+        } else {
+            gaze_held_ = false;
+        }
+    } else {
+        gaze_held_ = false;   // No fresh gaze: these gates can't say anything.
+    }
+    const bool trusted = open_ && squint_ok_ && !gaze_held_;
     since_ = trusted ? since_ + 1 : 0;
     const bool live = trusted && since_ > hold_;
     const bool delayed = guard_.lookback_s > 0;
